@@ -171,6 +171,8 @@ export interface BeritaAcaraResponse {
   semua_jam: BeritaAcaraSlotRow[];
 }
 
+export type RekapPeriodMode = 'custom' | 'mingguan' | 'bulanan';
+
 export interface RekapGuruSummary {
   guru_id: number;
   guru_kode: string;
@@ -185,6 +187,60 @@ export interface RekapGuruSummary {
   persentase: number;
   piket_hadir: number;
   piket_total: number;
+}
+
+export interface RekapHolidayBonusItem {
+  guru_id: number;
+  guru_kode: string;
+  guru_nama: string;
+  aktif: boolean;
+  mengajar_libur: number;
+  piket_libur: number;
+}
+
+export interface RekapHolidayDataResponse {
+  holiday_dates: string[];
+  libur_aktif_count: number;
+  bonus_by_guru: RekapHolidayBonusItem[];
+  rpcAvailable?: boolean;
+}
+
+export type PengesahanStatus = 'menunggu' | 'disahkan' | 'ditolak';
+
+export interface DokumenPengesahanRingkasanItem {
+  kode: string;
+  nama: string;
+  jam_efektif: number;
+  hadir: number;
+  izin: number;
+  sakit: number;
+  alpha: number;
+  cuti: number;
+  piket_hadir: number;
+  piket_total: number;
+  persentase: number;
+}
+
+export interface DokumenPengesahan {
+  kode: string;
+  jenis: string;
+  judul: string;
+  periode_mulai: string;
+  periode_selesai: string;
+  periode_label: string;
+  include_piket: boolean;
+  total_guru: number;
+  total_hadir: number;
+  total_jam_efektif: number;
+  persentase: number;
+  ringkasan: DokumenPengesahanRingkasanItem[];
+  status: PengesahanStatus;
+  nama_kepala: string;
+  dibuat_oleh_nama: string;
+  dibuat_pada: string;
+  disahkan_pada: string | null;
+  catatan_kepala: string;
+  kadaluarsa_pada: string;
 }
 
 export interface RekapRawRow {

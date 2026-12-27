@@ -9,6 +9,8 @@ import {
   type AuthUser,
   type BeritaAcaraResponse,
   type DailyLoadResponse,
+  type DokumenPengesahan,
+  type DokumenPengesahanRingkasanItem,
   type Guru,
   type JadwalRow,
   type Kelas,
@@ -16,6 +18,7 @@ import {
   type LogEntry,
   type PiketRow,
   type RekapGuruSummary,
+  type RekapHolidayDataResponse,
   type RekapRawRow,
   type SchoolProfile,
   type SlotP2atqRow,
@@ -197,6 +200,170 @@ export async function fetchRekapRange(
   });
   if (error) unwrapError(error, 'Gagal memuat rekap kehadiran.');
   return data as { summaries: RekapGuruSummary[]; rawRows: RekapRawRow[] };
+}
+
+export async function fetchRekapHolidayData(
+  startDate: string,
+  endDate: string,
+  guruId?: number
+): Promise<RekapHolidayDataResponse> {
+  const { data, error } = await supabase.rpc('kbm_get_rekap_holiday_data', {
+    p_start: startDate,
+    p_end: endDate,
+    p_guru_id: guruId ?? null,
+  });
+  if (!error && data) {
+    const parsed = data as RekapHolidayDataResponse;
+    return {
+      holiday_dates: Array.isArray(parsed.holiday_dates) ? parsed.holiday_dates : [],
+      libur_aktif_count: Number(parsed.libur_aktif_count || 0),
+      bonus_by_guru: Array.isArray(parsed.bonus_by_guru) ? parsed.bonus_by_guru : [],
+      rpcAvailable: true,
+    };
+  }
+
+  // Fallback jika migrasi 006 belum dijalankan: tetap ambil daftar tanggal libur dari kbm_libur
+  const { data: liburRows } = await supabase
+    .from('kbm_libur')
+    .select('tanggal')
+    .eq('tipe', 'libur')
+    .gte('tanggal', startDate)
+    .lte('tanggal', endDate);
+  const dates = ((liburRows || []) as Array<{ tanggal: string }>).map((r) => r.tanggal);
+  const activeCount = dates.filter((d) => {
+    const [y, m, day] = d.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, day)).getUTCDay() !== 5;
+  }).length;
+  return {
+    holiday_dates: dates,
+    libur_aktif_count: activeCount,
+    bonus_by_guru: [],
+    rpcAvailable: false,
+  };
+}
+
+// ========================
+// PENGESAHAN DOKUMEN (QR + WAHA + VERIFIKASI)
+// ========================
+export async function ajukanPengesahanDokumen(payload: {
+  kode: string;
+  token: string;
+  judul: string;
+  periode_mulai: string;
+  periode_selesai: string;
+  periode_label: string;
+  include_piket: boolean;
+  total_guru: number;
+  total_hadir: number;
+  total_jam_efektif: number;
+  persentase: number;
+  ringkasan: DokumenPengesahanRingkasanItem[];
+  nomor_hp_kepala: string;
+  nama_kepala: string;
+}): Promise<{ kode: string; status: string; dibuat_pada: string; kadaluarsa_pada: string }> {
+  const { data, error } = await supabase.rpc('kbm_ajukan_pengesahan', {
+    p_kode: payload.kode,
+    p_token: payload.token,
+    p_judul: payload.judul,
+    p_periode_mulai: payload.periode_mulai,
+    p_periode_selesai: payload.periode_selesai,
+    p_periode_label: payload.periode_label,
+    p_include_piket: payload.include_piket,
+    p_total_guru: payload.total_guru,
+    p_total_hadir: payload.total_hadir,
+    p_total_jam_efektif: payload.total_jam_efektif,
+    p_persentase: Number(payload.persentase.toFixed(1)),
+    p_ringkasan: payload.ringkasan,
+    p_nomor_hp_kepala: payload.nomor_hp_kepala,
+    p_nama_kepala: payload.nama_kepala,
+  });
+  if (error) {
+    unwrapError(
+      error,
+      'Gagal mengajukan pengesahan. Pastikan migrasi 005_kbm_piket_multisession_and_pengesahan.sql sudah dijalankan di Supabase.'
+    );
+  }
+  return data as { kode: string; status: string; dibuat_pada: string; kadaluarsa_pada: string };
+}
+
+export async function fetchVerifikasiDokumen(kode: string): Promise<DokumenPengesahan | null> {
+  const { data, error } = await supabase.rpc('kbm_verifikasi_dokumen', {
+    p_kode: kode.trim().toUpperCase(),
+  });
+  if (error) {
+    unwrapError(error, 'Gagal memuat data verifikasi dokumen.');
+  }
+  return (data as DokumenPengesahan | null) ?? null;
+}
+
+export async function sahkanDokumenByToken(
+  kode: string,
+  token: string,
+  aksi: 'setujui' | 'tolak',
+  catatan: string
+): Promise<DokumenPengesahan> {
+  const { data, error } = await supabase.rpc('kbm_sahkan_dokumen', {
+    p_kode: kode.trim().toUpperCase(),
+    p_token: token.trim(),
+    p_aksi: aksi,
+    p_catatan: catatan.trim(),
+  });
+  if (error) unwrapError(error, 'Gagal memproses pengesahan dokumen.');
+  return data as DokumenPengesahan;
+}
+
+export async function sendWahaTextMessage(payload: {
+  chatId: string;
+  message: string;
+}): Promise<void> {
+  const { data, error } = await supabase.functions.invoke(WAHA_EDGE_FUNCTION, {
+    body: {
+      target: payload.chatId,
+      message: payload.message,
+    },
+  });
+
+  if (error) {
+    let detail = '';
+    const ctx = (error as { context?: Response }).context;
+    if (ctx && typeof ctx.text === 'function') {
+      try {
+        const raw = await ctx.text();
+        const parsed = JSON.parse(raw) as {
+          error?: string;
+          waha?: { message?: string; error?: string; raw?: string };
+        };
+        detail =
+          parsed.error ||
+          parsed.waha?.message ||
+          parsed.waha?.error ||
+          parsed.waha?.raw ||
+          raw;
+      } catch {
+        // fallback
+      }
+    }
+    throw new Error(
+      detail ||
+        (error instanceof Error
+          ? error.message
+          : `Gagal mengirim pesan lewat Edge Function "${WAHA_EDGE_FUNCTION}".`)
+    );
+  }
+
+  if (data && typeof data === 'object') {
+    const resObj = data as {
+      success?: boolean;
+      error?: string;
+      httpStatus?: number;
+      waha?: { message?: string; error?: string; raw?: string };
+    };
+    if (resObj.error) throw new Error(resObj.error);
+    if (resObj.success === false) {
+      const wahaMsg = resObj.waha?.message || resObj.waha?.error || resObj.waha?.raw;
+      throw new Error(wahaMsg || `WAHA mengembalikan status HTTP ${resObj.httpStatus || 'error'}.`);
+    }
+  }
 }
 
 export async function fetchSchoolProfile(): Promise<SchoolProfile> {
@@ -904,14 +1071,14 @@ export async function upsertAdminPiket(
   }
 ): Promise<void> {
   const { error } = await supabase.from('kbm_piket').upsert(input, {
-    onConflict: 'guru_id,hari,berlaku_mulai',
+    onConflict: 'guru_id,hari,jam_awal,jam_akhir,berlaku_mulai',
   });
   if (error) unwrapError(error, 'Gagal menyimpan jadwal piket.');
   await writeAdminLog(
     user,
     'simpan',
     'kbm_piket',
-    `${input.guru_id}|${input.hari}|${input.berlaku_mulai}`,
+    `${input.guru_id}|${input.hari}|${input.jam_awal}-${input.jam_akhir}|${input.berlaku_mulai}`,
     null,
     input
   );
@@ -950,7 +1117,7 @@ export async function upsertAdminPiketBatch(
     const chunk = items.slice(i, i + chunkSize);
     const { error } = await supabase
       .from('kbm_piket')
-      .upsert(chunk, { onConflict: 'guru_id,hari,berlaku_mulai' });
+      .upsert(chunk, { onConflict: 'guru_id,hari,jam_awal,jam_akhir,berlaku_mulai' });
     if (error) unwrapError(error, 'Gagal menyimpan batch jadwal piket.');
   }
 

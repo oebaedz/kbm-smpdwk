@@ -28,6 +28,7 @@ import { LoginModal } from './components/LoginModal.tsx';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { RekapView } from './components/RekapView.tsx';
 import { ToastProvider, useToast } from './components/ToastProvider.tsx';
+import { VerifikasiDokumenView } from './components/VerifikasiDokumenView.tsx';
 import { formatAccountIdentifier } from './lib/authUtils.ts';
 import { KbmCacheProvider, useKbmCache } from './lib/KbmCacheContext.tsx';
 import {
@@ -483,7 +484,25 @@ function AppShell({ todayWib }: { todayWib: string }) {
             />
             <Route
               path="/rekap"
-              element={<RekapView todayDate={todayWib} schoolProfile={schoolProfile} />}
+              element={
+                <RekapView
+                  todayDate={todayWib}
+                  schoolProfile={schoolProfile}
+                  user={user}
+                />
+              }
+            />
+            <Route
+              path="/verifikasi/:kode"
+              element={
+                <VerifikasiDokumenView mode="verify" schoolProfile={schoolProfile} />
+              }
+            />
+            <Route
+              path="/pengesahan/:kode"
+              element={
+                <VerifikasiDokumenView mode="approve" schoolProfile={schoolProfile} />
+              }
             />
             <Route
               path="/master"

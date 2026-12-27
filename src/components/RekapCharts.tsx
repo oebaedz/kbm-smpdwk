@@ -1,12 +1,16 @@
 import React, { useMemo, useState } from 'react';
 import { BarChart3, CalendarDays, DoorOpen, PieChart, Users } from 'lucide-react';
 import { formatPersenIndo } from '../lib/exportUtils.ts';
-import type { RekapGuruSummary, RekapRawRow } from '../types/kbm.ts';
+import type { RekapRawRow } from '../types/kbm.ts';
+import type { PersenColorConfig, RekapDisplaySummary } from '../lib/rekapUtils.ts';
+import { getPersenColorHex } from '../lib/rekapUtils.ts';
 
 interface RekapChartsProps {
-  summaries: RekapGuruSummary[];
+  summaries: RekapDisplaySummary[];
   rawRows: RekapRawRow[];
   mode: 'all' | 'single';
+  includePiket?: boolean;
+  persenColors?: PersenColorConfig;
 }
 
 function formatShortDate(dateStr: string): string {
@@ -15,18 +19,24 @@ function formatShortDate(dateStr: string): string {
   return `${parts[2]}/${parts[1]}`;
 }
 
-export const RekapCharts: React.FC<RekapChartsProps> = ({ summaries, rawRows, mode }) => {
+export const RekapCharts: React.FC<RekapChartsProps> = ({
+  summaries,
+  rawRows,
+  mode,
+  includePiket = false,
+  persenColors,
+}) => {
   const [activeDayIdx, setActiveDayIdx] = useState<number | null>(null);
 
   const statusBreakdown = useMemo(() => {
     const totals = summaries.reduce(
       (acc, s) => {
-        acc.hadir += s.hadir;
-        acc.izin += s.izin;
-        acc.sakit += s.sakit;
-        acc.alpha += s.alpha;
-        acc.cuti += s.cuti;
-        acc.total += s.total_mengajar;
+        acc.hadir += s.hadir_eff;
+        acc.izin += s.izin_eff;
+        acc.sakit += s.sakit_eff;
+        acc.alpha += s.alpha_eff;
+        acc.cuti += s.cuti_eff;
+        acc.total += s.jam_efektif;
         return acc;
       },
       { hadir: 0, izin: 0, sakit: 0, alpha: 0, cuti: 0, total: 0 }
@@ -126,7 +136,7 @@ export const RekapCharts: React.FC<RekapChartsProps> = ({ summaries, rawRows, mo
   const dailyTrend = useMemo(() => {
     const map = new Map<string, { tanggal: string; hadir: number; total: number }>();
     for (const r of rawRows) {
-      if (r.kelas_jenis === 'piket') continue;
+      if (!includePiket && r.kelas_jenis === 'piket') continue;
       const cur = map.get(r.tanggal) || { tanggal: r.tanggal, hadir: 0, total: 0 };
       cur.total += 1;
       if (r.status === 'Hadir') cur.hadir += 1;
@@ -142,7 +152,7 @@ export const RekapCharts: React.FC<RekapChartsProps> = ({ summaries, rawRows, mo
     }));
 
     return { days, truncated };
-  }, [rawRows]);
+  }, [rawRows, includePiket]);
 
   const jenisComparison = useMemo(() => {
     let regTotal = 0;
@@ -177,7 +187,11 @@ export const RekapCharts: React.FC<RekapChartsProps> = ({ summaries, rawRows, mo
     return summaries
       .map((s) => ({
         ...s,
-        absen: s.izin + s.sakit + s.alpha + s.cuti,
+        izin: s.izin_eff,
+        sakit: s.sakit_eff,
+        alpha: s.alpha_eff,
+        cuti: s.cuti_eff,
+        absen: s.izin_eff + s.sakit_eff + s.alpha_eff + s.cuti_eff,
       }))
       .filter((s) => s.absen > 0)
       .sort((a, b) => {
@@ -463,14 +477,18 @@ export const RekapCharts: React.FC<RekapChartsProps> = ({ summaries, rawRows, mo
                   activeDayIdx !== null
                     ? activeDayIdx === idx
                     : idx === dailyTrend.days.length - 1;
-                const barColor =
-                  d.pct >= 90
-                    ? 'bg-emerald-600'
-                    : d.pct >= 75
-                    ? 'bg-teal-500'
-                    : d.pct >= 60
-                    ? 'bg-amber-500'
-                    : 'bg-rose-500';
+                const customBarHex = persenColors
+                  ? getPersenColorHex(d.pct, d.total > 0, persenColors)
+                  : null;
+                const barColor = customBarHex
+                  ? ''
+                  : d.pct >= 90
+                  ? 'bg-emerald-600'
+                  : d.pct >= 75
+                  ? 'bg-teal-500'
+                  : d.pct >= 60
+                  ? 'bg-amber-500'
+                  : 'bg-rose-500';
                 return (
                   <button
                     key={d.tanggal}
@@ -484,7 +502,10 @@ export const RekapCharts: React.FC<RekapChartsProps> = ({ summaries, rawRows, mo
                       className={`w-full max-w-[26px] rounded-t-md transition-all ${barColor} ${
                         isSelected ? 'ring-2 ring-slate-900/20 opacity-100' : 'opacity-80 hover:opacity-100'
                       }`}
-                      style={{ height: `${Math.max(6, Math.round(d.pct))}%` }}
+                      style={{
+                        height: `${Math.max(6, Math.round(d.pct))}%`,
+                        ...(customBarHex ? { backgroundColor: customBarHex } : {}),
+                      }}
                     />
                   </button>
                 );

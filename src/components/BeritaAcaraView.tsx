@@ -17,6 +17,7 @@ import {
   renderElementToImage,
   triggerDownloadDataUrl,
 } from '../lib/exportUtils.ts';
+import { formatJamRanges } from '../lib/rekapUtils.ts';
 import { useKbmCache } from '../lib/KbmCacheContext.tsx';
 import {
   fetchBeritaAcara,
@@ -194,6 +195,39 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
       });
   }, [filteredSlots]);
 
+  const mergedP2atqSlots = useMemo(() => {
+    type MergedSlot = BeritaAcaraSlotRow & { jamStart: number; jamEnd: number; jamCount: number };
+    const result: MergedSlot[] = [];
+    for (const row of p2atqSlots) {
+      const prev = result[result.length - 1];
+      const canMerge =
+        prev &&
+        prev.kelas_id === row.kelas_id &&
+        prev.jamEnd + 1 === row.jam &&
+        prev.ada_guru === row.ada_guru &&
+        Boolean(prev.is_p2atq_slot) === Boolean(row.is_p2atq_slot) &&
+        prev.guru_id === row.guru_id &&
+        prev.guru_nama === row.guru_nama &&
+        prev.mapel === row.mapel &&
+        prev.status === row.status &&
+        (prev.pengganti_guru_nama || '') === (row.pengganti_guru_nama || '') &&
+        (prev.tugas || '') === (row.tugas || '') &&
+        (prev.keterangan || '') === (row.keterangan || '');
+      if (canMerge) {
+        prev.jamEnd = row.jam;
+        prev.jamCount += 1;
+      } else {
+        result.push({
+          ...row,
+          jamStart: row.jam,
+          jamEnd: row.jam,
+          jamCount: 1,
+        });
+      }
+    }
+    return result;
+  }, [p2atqSlots]);
+
   const buildSummaryText = (): string => {
     if (!data) return '';
     const schoolPrefix = schoolProfile.nama_sekolah.trim()
@@ -335,7 +369,7 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
         }, new Map<number, { nama: string; jams: number[]; status: string }>())
       ).map(([, v]) => ({
         nama: v.nama,
-        range: `Jam ${Math.min(...v.jams)}–${Math.max(...v.jams)}`,
+        range: `Jam ${formatJamRanges(v.jams)}`,
         status: v.status,
       }))
     : [];
@@ -494,7 +528,7 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                 {data.total_terisi > 0 ? formatPersenIndo(data.persentase) : '—'}
               </div>
               <div className="mt-0.5 text-[10px] sm:text-xs text-teal-200 tabular-nums whitespace-nowrap">
-                {data.total_hadir}/{data.total_terisi} jam hadir
+                {data.total_hadir}/{data.total_terisi} jam hadir (tanpa piket)
               </div>
             </div>
           )}
@@ -687,7 +721,10 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                 {uniquePiketTeachers.length > 0 && (
                   <div className="border-b border-slate-100 pb-4 sm:pb-5">
                     <h3 className="text-[11px] sm:text-xs font-semibold text-slate-500 mb-2">
-                      Petugas Guru Piket
+                      Petugas Guru Piket{' '}
+                      <span className="font-normal text-slate-400">
+                        (tidak masuk persentase)
+                      </span>
                     </h3>
                     <div className="flex flex-wrap gap-x-5 gap-y-1.5 text-xs sm:text-sm text-slate-800">
                       {uniquePiketTeachers.map((p, idx) => (
@@ -925,9 +962,9 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                           Kelas P2ATQ ({p2atqSlots.length} jam)
                         </h3>
 
-                        {/* Mobile Compact Card List untuk P2ATQ */}
+                        {/* Mobile Compact Card List untuk P2ATQ (jam berurutan digabung) */}
                         <div className="sm:hidden rounded-xl border border-slate-200 bg-white divide-y divide-slate-100 overflow-hidden">
-                          {p2atqSlots.map((row) => {
+                          {mergedP2atqSlots.map((row) => {
                             const isEmptySlot = !row.ada_guru;
                             const isAbsent =
                               row.ada_guru && row.status !== '' && row.status !== 'Hadir';
@@ -936,10 +973,14 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                               isAbsent ||
                               isEmptySlot ||
                               Boolean(row.pengganti_guru_nama || row.tugas);
+                            const jamLabel =
+                              row.jamStart === row.jamEnd
+                                ? `Jam ${row.jamStart}`
+                                : `Jam ${row.jamStart}–${row.jamEnd}`;
 
                             return (
                               <div
-                                key={`${row.kelas_id}-${row.jam}`}
+                                key={`${row.kelas_id}-${row.jamStart}-${row.jamEnd}`}
                                 className={`px-3 py-2.5 text-xs ${
                                   isEmptySlot
                                     ? 'bg-slate-50/80 text-slate-500'
@@ -955,7 +996,7 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                                         {row.kelas_nama}
                                       </span>
                                       <span>·</span>
-                                      <span className="font-mono tabular-nums">Jam {row.jam}</span>
+                                      <span className="font-mono tabular-nums">{jamLabel}</span>
                                       {!isEmptySlot && row.mapel && (
                                         <>
                                           <span>·</span>
@@ -1018,13 +1059,17 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-100">
-                              {p2atqSlots.map((row) => {
+                              {mergedP2atqSlots.map((row) => {
                                 const isEmptySlot = !row.ada_guru;
                                 const isAbsent =
                                   row.ada_guru && row.status !== '' && row.status !== 'Hadir';
+                                const jamLabel =
+                                  row.jamStart === row.jamEnd
+                                    ? String(row.jamStart)
+                                    : `${row.jamStart}–${row.jamEnd}`;
                                 return (
                                   <tr
-                                    key={`${row.kelas_id}-${row.jam}`}
+                                    key={`${row.kelas_id}-${row.jamStart}-${row.jamEnd}`}
                                     className={
                                       isEmptySlot
                                         ? 'bg-slate-50/80 text-slate-500'
@@ -1036,8 +1081,8 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                                     <td className="py-1.5 px-2.5 font-mono font-semibold text-slate-900 whitespace-nowrap">
                                       {row.kelas_nama}
                                     </td>
-                                    <td className="py-1.5 px-2.5 font-mono tabular-nums text-slate-700">
-                                      {row.jam}
+                                    <td className="py-1.5 px-2.5 font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                                      {jamLabel}
                                     </td>
                                     <td className="py-1.5 px-2.5 text-slate-700">
                                       {isEmptySlot ? '—' : row.mapel}
@@ -1138,7 +1183,10 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                 {uniquePiketTeachers.length > 0 && (
                   <div className="border-b border-slate-100 pb-5">
                     <h3 className="text-xs font-semibold text-slate-500 mb-2">
-                      Petugas Guru Piket
+                      Petugas Guru Piket{' '}
+                      <span className="font-normal text-slate-400">
+                        (tidak masuk persentase)
+                      </span>
                     </h3>
                     <div className="flex flex-wrap gap-x-6 gap-y-1.5 text-sm text-slate-800">
                       {uniquePiketTeachers.map((p, idx) => (
@@ -1275,13 +1323,17 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
-                          {p2atqSlots.map((row) => {
+                          {mergedP2atqSlots.map((row) => {
                             const isEmptySlot = !row.ada_guru;
                             const isAbsent =
                               row.ada_guru && row.status !== '' && row.status !== 'Hadir';
+                            const jamLabel =
+                              row.jamStart === row.jamEnd
+                                ? String(row.jamStart)
+                                : `${row.jamStart}–${row.jamEnd}`;
                             return (
                               <tr
-                                key={`${row.kelas_id}-${row.jam}`}
+                                key={`${row.kelas_id}-${row.jamStart}-${row.jamEnd}`}
                                 className={
                                   isEmptySlot
                                     ? 'bg-slate-50/80 text-slate-500'
@@ -1293,8 +1345,8 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                                 <td className="py-1.5 px-2.5 font-mono font-semibold text-slate-900 whitespace-nowrap">
                                   {row.kelas_nama}
                                 </td>
-                                <td className="py-1.5 px-2.5 font-mono tabular-nums text-slate-700">
-                                  {row.jam}
+                                <td className="py-1.5 px-2.5 font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                                  {jamLabel}
                                 </td>
                                 <td className="py-1.5 px-2.5 text-slate-700">
                                   {isEmptySlot ? '—' : row.mapel}

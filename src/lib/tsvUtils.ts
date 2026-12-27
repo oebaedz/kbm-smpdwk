@@ -53,6 +53,39 @@ export interface ParsedJadwalItem {
   berlaku_mulai: string;
 }
 
+function normalizeFlexibleText(input: string): string {
+  return input.toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
+export function buildGuruLookupMap(guruList: Guru[]): {
+  exact: Map<string, Guru>;
+  flex: Map<string, Guru>;
+} {
+  const exact = new Map<string, Guru>();
+  const flex = new Map<string, Guru>();
+  for (const g of guruList) {
+    exact.set(g.kode.trim().toLowerCase(), g);
+    exact.set(g.nama.trim().toLowerCase(), g);
+    const kNorm = normalizeFlexibleText(g.kode);
+    const nNorm = normalizeFlexibleText(g.nama);
+    if (kNorm && !flex.has(kNorm)) flex.set(kNorm, g);
+    if (nNorm && !flex.has(nNorm)) flex.set(nNorm, g);
+  }
+  return { exact, flex };
+}
+
+export function findGuruByCodeOrName(
+  maps: { exact: Map<string, Guru>; flex: Map<string, Guru> },
+  rawInput: string
+): Guru | undefined {
+  const cleaned = rawInput.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!cleaned) return undefined;
+  const direct = maps.exact.get(cleaned);
+  if (direct) return direct;
+  const norm = normalizeFlexibleText(cleaned);
+  return norm ? maps.flex.get(norm) : undefined;
+}
+
 export function parseJadwalTsv(
   rawText: string,
   defaultBerlakuMulai: string,
@@ -73,11 +106,7 @@ export function parseJadwalTsv(
     kelasMap.set(k.nama.trim().toLowerCase(), k);
   }
 
-  const guruMap = new Map<string, Guru>();
-  for (const g of guruList) {
-    guruMap.set(g.kode.trim().toLowerCase(), g);
-    guruMap.set(g.nama.trim().toLowerCase(), g);
-  }
+  const guruMaps = buildGuruLookupMap(guruList);
 
   // Detect header row
   const firstRowLower = matrix[0].map((c) => c.toLowerCase());
@@ -155,7 +184,7 @@ export function parseJadwalTsv(
       }
     }
 
-    const guru = guruMap.get(guruRaw.toLowerCase());
+    const guru = findGuruByCodeOrName(guruMaps, guruRaw);
     const berlakuMulai = normalizeDateString(berlakuRaw || defaultBerlakuMulai);
 
     if (hari === null) {
@@ -505,15 +534,11 @@ export function parsePiketTsv(
     return { validRows: [], errors: [], totalLines: 0 };
   }
 
-  const guruMap = new Map<string, Guru>();
-  for (const g of guruList) {
-    guruMap.set(g.kode.trim().toLowerCase(), g);
-    guruMap.set(g.nama.trim().toLowerCase(), g);
-  }
+  const guruMaps = buildGuruLookupMap(guruList);
 
   const firstRowLower = matrix[0].map((c) => c.toLowerCase());
   const hasHeader = firstRowLower.some((c) =>
-    ['guru', 'kode guru', 'nama guru', 'hari', 'jam_awal', 'jam awal', 'jam_akhir', 'jam akhir', 'berlaku_mulai'].includes(c)
+    ['guru', 'kode guru', 'nama guru', 'hari', 'jam_awal', 'jam awal', 'jam_akhir', 'jam akhir', 'jam', 'sesi', 'berlaku_mulai'].includes(c)
   );
 
   let colIdx = { guru: 0, hari: 1, jam_awal: 2, jam_akhir: 3, berlaku_mulai: 4 };
@@ -527,7 +552,7 @@ export function parsePiketTsv(
     colIdx = {
       guru: findIdx(['guru', 'kode guru', 'nama guru', 'guru piket', 'teacher'], 0),
       hari: findIdx(['hari', 'day'], 1),
-      jam_awal: findIdx(['jam_awal', 'jam awal', 'mulai jam', 'dari jam', 'jam'], 2),
+      jam_awal: findIdx(['jam_awal', 'jam awal', 'mulai jam', 'dari jam', 'jam', 'sesi'], 2),
       jam_akhir: findIdx(['jam_akhir', 'jam akhir', 'selesai jam', 'sampai jam'], 3),
       berlaku_mulai: findIdx(['berlaku_mulai', 'berlaku mulai', 'mulai', 'tanggal'], 4),
     };
@@ -545,20 +570,8 @@ export function parsePiketTsv(
     const jamAkhirRaw = (row[colIdx.jam_akhir] || '').trim();
     const berlakuRaw = row[colIdx.berlaku_mulai] || defaultBerlakuMulai;
 
-    const guru = guruMap.get(guruRaw.trim().toLowerCase());
+    const guru = findGuruByCodeOrName(guruMaps, guruRaw);
     const hari = parseHariValue(hariRaw);
-
-    let jamAwal = Number(jamAwalRaw);
-    let jamAkhir = Number(jamAkhirRaw);
-    const rangeMatch = jamAwalRaw.match(/^(\d{1,2})\s*[-–]\s*(\d{1,2})$/);
-    if (rangeMatch && !jamAkhirRaw) {
-      jamAwal = Number(rangeMatch[1]);
-      jamAkhir = Number(rangeMatch[2]);
-    } else if (!jamAkhirRaw && !Number.isNaN(jamAwal) && jamAwal >= 1) {
-      jamAkhir = jamAwal;
-    }
-
-    const berlakuMulai = normalizeDateString(berlakuRaw || defaultBerlakuMulai);
 
     if (!guru) {
       errors.push(`Baris ${lineNum}: guru "${guruRaw}" tidak ditemukan di master.`);
@@ -568,30 +581,79 @@ export function parsePiketTsv(
       errors.push(`Baris ${lineNum}: hari "${hariRaw}" tidak valid (isi 0–6 atau Senin–Ahad).`);
       continue;
     }
-    if (
-      Number.isNaN(jamAwal) ||
-      Number.isNaN(jamAkhir) ||
-      jamAwal < 1 ||
-      jamAkhir > 12 ||
-      jamAkhir < jamAwal
-    ) {
-      errors.push(`Baris ${lineNum}: rentang jam ${jamAwalRaw}–${jamAkhirRaw} harus antara 1–12.`);
-      continue;
+
+    // Dukung multi-sesi dalam 1 sel, mis. "1-2, 5-8" atau "1-4; 7-8"
+    const ranges: Array<{ jamAwal: number; jamAkhir: number }> = [];
+    if (!jamAkhirRaw && /[,;/]/.test(jamAwalRaw)) {
+      const tokens = jamAwalRaw
+        .split(/[,;/]+/)
+        .map((t) => t.trim())
+        .filter(Boolean);
+      let badToken = '';
+      for (const token of tokens) {
+        const rm = token.match(/^(\d{1,2})\s*[-–]\s*(\d{1,2})$/);
+        if (rm) {
+          const a = Number(rm[1]);
+          const b = Number(rm[2]);
+          if (a >= 1 && b <= 12 && b >= a) {
+            ranges.push({ jamAwal: a, jamAkhir: b });
+          } else {
+            badToken = token;
+          }
+        } else {
+          const single = Number(token);
+          if (!Number.isNaN(single) && single >= 1 && single <= 12) {
+            ranges.push({ jamAwal: single, jamAkhir: single });
+          } else {
+            badToken = token;
+          }
+        }
+      }
+      if (badToken || ranges.length === 0) {
+        errors.push(`Baris ${lineNum}: sesi jam "${jamAwalRaw}" tidak valid (contoh: 1-2, 5-8).`);
+        continue;
+      }
+    } else {
+      let jamAwal = Number(jamAwalRaw);
+      let jamAkhir = Number(jamAkhirRaw);
+      const rangeMatch = jamAwalRaw.match(/^(\d{1,2})\s*[-–]\s*(\d{1,2})$/);
+      if (rangeMatch && !jamAkhirRaw) {
+        jamAwal = Number(rangeMatch[1]);
+        jamAkhir = Number(rangeMatch[2]);
+      } else if (!jamAkhirRaw && !Number.isNaN(jamAwal) && jamAwal >= 1) {
+        jamAkhir = jamAwal;
+      }
+
+      if (
+        Number.isNaN(jamAwal) ||
+        Number.isNaN(jamAkhir) ||
+        jamAwal < 1 ||
+        jamAkhir > 12 ||
+        jamAkhir < jamAwal
+      ) {
+        errors.push(`Baris ${lineNum}: rentang jam ${jamAwalRaw}–${jamAkhirRaw} harus antara 1–12.`);
+        continue;
+      }
+      ranges.push({ jamAwal, jamAkhir });
     }
+
+    const berlakuMulai = normalizeDateString(berlakuRaw || defaultBerlakuMulai);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(berlakuMulai)) {
       errors.push(`Baris ${lineNum}: berlaku mulai "${berlakuMulai}" harus YYYY-MM-DD.`);
       continue;
     }
 
-    const key = `${guru.id}|${hari}|${berlakuMulai}`;
-    deduped.set(key, {
-      guru_id: guru.id,
-      guru_nama: `${guru.kode} · ${guru.nama}`,
-      hari,
-      jam_awal: jamAwal,
-      jam_akhir: jamAkhir,
-      berlaku_mulai: berlakuMulai,
-    });
+    for (const r of ranges) {
+      const key = `${guru.id}|${hari}|${r.jamAwal}|${r.jamAkhir}|${berlakuMulai}`;
+      deduped.set(key, {
+        guru_id: guru.id,
+        guru_nama: `${guru.kode} · ${guru.nama}`,
+        hari,
+        jam_awal: r.jamAwal,
+        jam_akhir: r.jamAkhir,
+        berlaku_mulai: berlakuMulai,
+      });
+    }
   }
 
   return {

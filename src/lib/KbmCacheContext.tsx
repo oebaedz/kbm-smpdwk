@@ -10,10 +10,12 @@ import type {
   LogEntry,
   PiketRow,
   RekapGuruSummary,
+  RekapPeriodMode,
   RekapRawRow,
   SlotP2atqRow,
   WahaSettings,
 } from '../types/kbm.ts';
+import { getBulananCutoffKey } from './rekapUtils.ts';
 
 export interface RekapCachePayload {
   summaries: RekapGuruSummary[];
@@ -52,6 +54,8 @@ export type LogsTabKey = 'logs' | 'import';
 
 export interface RememberedRekapParams {
   mode: 'all' | 'single';
+  periodMode: RekapPeriodMode;
+  monthKey: string;
   startDate: string;
   endDate: string;
   selectedGuruId: number;
@@ -147,6 +151,8 @@ export const KbmCacheProvider: React.FC<{
     inputTanggal: todayWib,
     rekap: {
       mode: 'all',
+      periodMode: 'custom',
+      monthKey: getBulananCutoffKey(todayWib),
       startDate: shiftDateUtc(todayWib, -30),
       endDate: todayWib,
       selectedGuruId: 0,
@@ -173,6 +179,8 @@ export const KbmCacheProvider: React.FC<{
       const next = { ...prev.rekap, ...patch };
       if (
         next.mode === prev.rekap.mode &&
+        next.periodMode === prev.rekap.periodMode &&
+        next.monthKey === prev.rekap.monthKey &&
         next.startDate === prev.rekap.startDate &&
         next.endDate === prev.rekap.endDate &&
         next.selectedGuruId === prev.rekap.selectedGuruId

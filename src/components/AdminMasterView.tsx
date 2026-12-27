@@ -64,6 +64,7 @@ import {
   upsertAdminSlotP2atqBatch,
   type AdminUserRow,
 } from '../lib/kbmSupabaseService.ts';
+import { enumerateDateRange, formatShortDateIndo } from '../lib/rekapUtils.ts';
 import {
   parseAkunTsv,
   parseGuruTsv,
@@ -401,10 +402,12 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
   const [savingLiburTsv, setSavingLiburTsv] = useState(false);
   const [newLibur, setNewLibur] = useState<{
     tanggal: string;
+    tanggal_akhir: string;
     tipe: 'libur' | 'buka_khusus';
     keterangan: string;
   }>({
     tanggal: todayDate,
+    tanggal_akhir: '',
     tipe: 'libur',
     keterangan: '',
   });
@@ -1039,14 +1042,54 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
     try {
       const wasEditing = editingLiburId !== null;
       if (editingLiburId !== null) {
-        await updateAdminLiburById(user, editingLiburId, newLibur);
+        await updateAdminLiburById(user, editingLiburId, {
+          tanggal: newLibur.tanggal,
+          tipe: newLibur.tipe,
+          keterangan: newLibur.keterangan,
+        });
         setEditingLiburId(null);
-      } else {
-        await upsertAdminLibur(user, newLibur);
+        setNewLibur({ ...newLibur, tanggal_akhir: '', keterangan: '' });
+        await loadAll();
+        notifyOk('Entri kalender berhasil diperbarui.');
+        return;
       }
-      setNewLibur({ ...newLibur, keterangan: '' });
-      await loadAll();
-      notifyOk(wasEditing ? 'Entri kalender berhasil diperbarui.' : 'Kalender sekolah diperbarui.');
+
+      const endStr = newLibur.tanggal_akhir.trim();
+      if (endStr && endStr < newLibur.tanggal) {
+        notifyErr(new Error('Tanggal Akhir tidak boleh lebih awal dari Tanggal Mulai.'));
+        return;
+      }
+
+      if (endStr && endStr > newLibur.tanggal) {
+        const dates = enumerateDateRange(newLibur.tanggal, endStr);
+        if (dates.length === 0) {
+          notifyErr(new Error('Rentang tanggal tidak valid.'));
+          return;
+        }
+        const items = dates.map((d) => ({
+          tanggal: d,
+          tipe: newLibur.tipe,
+          keterangan: newLibur.keterangan,
+        }));
+        const count = await upsertAdminLiburBatch(user, items);
+        setNewLibur({ ...newLibur, tanggal_akhir: '', keterangan: '' });
+        await loadAll();
+        notifyOk(
+          `${count} hari (${formatShortDateIndo(newLibur.tanggal)} s.d. ${formatShortDateIndo(
+            endStr
+          )}) berhasil disimpan ke kalender.`
+        );
+      } else {
+        await upsertAdminLibur(user, {
+          tanggal: newLibur.tanggal,
+          tipe: newLibur.tipe,
+          keterangan: newLibur.keterangan,
+        });
+        setNewLibur({ ...newLibur, tanggal_akhir: '', keterangan: '' });
+        await loadAll();
+        notifyOk('Kalender sekolah diperbarui.');
+      }
+      if (wasEditing) setEditingLiburId(null);
     } catch (err) {
       notifyErr(err);
     }
@@ -1057,6 +1100,7 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
     setEditingLiburId(l.id);
     setNewLibur({
       tanggal: l.tanggal,
+      tanggal_akhir: '',
       tipe: l.tipe,
       keterangan: l.keterangan,
     });
@@ -2914,7 +2958,7 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
           <div id="master-form-piket" className="rounded-2xl border border-slate-200 bg-white p-4 space-y-4 scroll-mt-20">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
               <p className="text-xs text-slate-500">
-                Tentukan guru piket per hari &amp; rentang jam agar memiliki izin isi absensi pada tanggal piketnya.
+                Tentukan guru piket per hari &amp; rentang jam agar memiliki izin isi absensi pada tanggal piketnya. Satu guru dapat memiliki lebih dari 1 sesi jam di hari yang sama (mis. 1–2 dan 5–8) setelah menjalankan migrasi 005.
               </p>
               <ModeToggle
                 mode={piketInputMode}
@@ -3051,8 +3095,8 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
                     />
                   </div>
                   <div className="sm:col-span-8 text-xs text-slate-600">
-                    Urutan kolom (dipisah Tab): <code>guru</code> (kode/nama), <code>hari</code> (
-                    <code>0–6</code> / <code>Senin–Ahad</code>), <code>jam_awal</code>,{' '}
+                    Urutan kolom (dipisah Tab): <code>guru</code> (kode atau nama, tahan spasi/tanda baca), <code>hari</code> (
+                    <code>0–6</code> / <code>Senin–Ahad</code>), <code>jam_awal</code> (boleh isi multi-sesi seperti <code>1-2, 5-8</code> jika <code>jam_akhir</code> dikosongkan),{' '}
                     <code>jam_akhir</code>, dan opsional <code>berlaku_mulai</code> (<code>YYYY-MM-DD</code>).
                   </div>
                 </div>
@@ -3060,7 +3104,7 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
                   rows={6}
                   value={piketTsvText}
                   onChange={(e) => setPiketTsvText(e.target.value)}
-                  placeholder={`guru\thari\tjam_awal\tjam_akhir\tberlaku_mulai\nG01\tSabtu\t1\t8\t${todayDate}\nG02\tAhad\t1\t8\t${todayDate}`}
+                  placeholder={`guru\thari\tjam_awal\tjam_akhir\tberlaku_mulai\nG01\tSabtu\t1-2, 5-8\t\t${todayDate}\nBudi Santoso, S.Pd.\tAhad\t1\t4\t${todayDate}`}
                   className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-xs font-mono text-slate-800 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none"
                 />
                 {piketTsvText.trim().length > 0 && (
@@ -3282,62 +3326,95 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
             )}
 
             {liburInputMode === 'single' ? (
-              <form
-                onSubmit={handleAddLibur}
-                className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end"
-              >
-                <div className="sm:col-span-3">
-                  <label className="block text-xs font-medium text-slate-600 mb-1">Tanggal</label>
-                  <input
-                    type="date"
-                    required
-                    value={newLibur.tanggal}
-                    onChange={(e) => setNewLibur({ ...newLibur, tanggal: e.target.value })}
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm min-h-[40px] sm:min-h-[44px]"
-                  />
-                </div>
-                <div className="sm:col-span-3">
-                  <label className="block text-xs font-medium text-slate-600 mb-1">Tipe</label>
-                  <select
-                    value={newLibur.tipe}
-                    onChange={(e) =>
-                      setNewLibur({ ...newLibur, tipe: e.target.value as 'libur' | 'buka_khusus' })
-                    }
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm min-h-[40px] sm:min-h-[44px]"
-                  >
-                    <option value="libur">Tandai Hari Libur</option>
-                    <option value="buka_khusus">Buka Tanggal Khusus (Jumat Masuk)</option>
-                  </select>
-                </div>
-                <div className="sm:col-span-4">
-                  <label className="block text-xs font-medium text-slate-600 mb-1">Keterangan</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Contoh: Libur Nasional / Kegiatan Khusus"
-                    value={newLibur.keterangan}
-                    onChange={(e) => setNewLibur({ ...newLibur, keterangan: e.target.value })}
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm min-h-[40px] sm:min-h-[44px]"
-                  />
-                </div>
-                <div className="sm:col-span-2 flex gap-2">
-                  {editingLiburId !== null && (
-                    <button
-                      type="button"
-                      onClick={() => setEditingLiburId(null)}
-                      className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 min-h-[44px]"
-                    >
-                      Batal
-                    </button>
+              <form onSubmit={handleAddLibur} className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                  <div className={editingLiburId !== null ? 'sm:col-span-3' : 'sm:col-span-2'}>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      {editingLiburId !== null ? 'Tanggal' : 'Tanggal Mulai'}
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={newLibur.tanggal}
+                      onChange={(e) => setNewLibur({ ...newLibur, tanggal: e.target.value })}
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm min-h-[40px] sm:min-h-[44px]"
+                    />
+                  </div>
+                  {editingLiburId === null && (
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-medium text-slate-600 mb-1">
+                        Tanggal Akhir <span className="text-slate-400">(opsional)</span>
+                      </label>
+                      <input
+                        type="date"
+                        min={newLibur.tanggal}
+                        value={newLibur.tanggal_akhir}
+                        onChange={(e) =>
+                          setNewLibur({ ...newLibur, tanggal_akhir: e.target.value })
+                        }
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm min-h-[40px] sm:min-h-[44px]"
+                      />
+                    </div>
                   )}
-                  <button
-                    type="submit"
-                    className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2 text-sm font-medium text-white hover:bg-teal-800 min-h-[44px] whitespace-nowrap"
-                  >
-                    {editingLiburId !== null ? <Save className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-                    {editingLiburId !== null ? 'Perbarui' : 'Simpan'}
-                  </button>
+                  <div className="sm:col-span-3">
+                    <label className="block text-xs font-medium text-slate-600 mb-1">Tipe</label>
+                    <select
+                      value={newLibur.tipe}
+                      onChange={(e) =>
+                        setNewLibur({ ...newLibur, tipe: e.target.value as 'libur' | 'buka_khusus' })
+                      }
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm min-h-[40px] sm:min-h-[44px]"
+                    >
+                      <option value="libur">Tandai Hari Libur</option>
+                      <option value="buka_khusus">Buka Tanggal Khusus (Jumat Masuk)</option>
+                    </select>
+                  </div>
+                  <div className={editingLiburId !== null ? 'sm:col-span-4' : 'sm:col-span-3'}>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">Keterangan</label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Contoh: Libur Semester / Libur Nasional"
+                      value={newLibur.keterangan}
+                      onChange={(e) => setNewLibur({ ...newLibur, keterangan: e.target.value })}
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm min-h-[40px] sm:min-h-[44px]"
+                    />
+                  </div>
+                  <div className="sm:col-span-2 flex gap-2">
+                    {editingLiburId !== null && (
+                      <button
+                        type="button"
+                        onClick={() => setEditingLiburId(null)}
+                        className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 min-h-[44px]"
+                      >
+                        Batal
+                      </button>
+                    )}
+                    <button
+                      type="submit"
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2 text-sm font-medium text-white hover:bg-teal-800 min-h-[44px] whitespace-nowrap"
+                    >
+                      {editingLiburId !== null ? <Save className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+                      {editingLiburId !== null ? 'Perbarui' : 'Simpan'}
+                    </button>
+                  </div>
                 </div>
+                {editingLiburId === null &&
+                  newLibur.tanggal_akhir &&
+                  newLibur.tanggal_akhir >= newLibur.tanggal && (() => {
+                    const rangeDates = enumerateDateRange(newLibur.tanggal, newLibur.tanggal_akhir);
+                    const nonFridayCount = rangeDates.filter((d) => {
+                      const [y, m, day] = d.split('-').map(Number);
+                      return new Date(Date.UTC(y, m - 1, day)).getUTCDay() !== 5;
+                    }).length;
+                    return (
+                      <p className="text-[11px] text-teal-800 bg-teal-50 border border-teal-200 rounded-xl px-3 py-1.5">
+                        Rentang dipilih: <strong>{rangeDates.length} hari kalender</strong> (
+                        {formatShortDateIndo(newLibur.tanggal)} s.d.{' '}
+                        {formatShortDateIndo(newLibur.tanggal_akhir)} · {nonFridayCount} hari non-Jumat).
+                      </p>
+                    );
+                  })()}
               </form>
             ) : (
               <div className="space-y-3">
