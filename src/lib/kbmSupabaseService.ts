@@ -1,0 +1,1277 @@
+import {
+  ADMIN_USERS_EDGE_FUNCTION,
+  supabase,
+  WAHA_EDGE_FUNCTION,
+} from './supabase.ts';
+import { resolveLoginEmail, validateLoginIdentifier } from './authUtils.ts';
+import {
+  DEFAULT_SCHOOL_PROFILE,
+  type AuthUser,
+  type BeritaAcaraResponse,
+  type DailyLoadResponse,
+  type Guru,
+  type JadwalRow,
+  type Kelas,
+  type LiburRow,
+  type LogEntry,
+  type PiketRow,
+  type RekapGuruSummary,
+  type RekapRawRow,
+  type SchoolProfile,
+  type SlotP2atqRow,
+  type WahaGroup,
+  type WahaSettings,
+} from '../types/kbm.ts';
+
+function unwrapError(err: unknown, fallback: string): never {
+  if (err && typeof err === 'object' && 'message' in err) {
+    throw new Error(String((err as { message: string }).message) || fallback);
+  }
+  throw new Error(fallback);
+}
+
+// ========================
+// AUTH & PROFIL
+// ========================
+export async function checkNeedsAdminSetup(): Promise<boolean> {
+  const { data, error } = await supabase.rpc('kbm_needs_admin_setup');
+  if (error) return false;
+  return Boolean(data);
+}
+
+export async function fetchCurrentUserProfile(): Promise<AuthUser | null> {
+  const { data: sessionData } = await supabase.auth.getSession();
+  const authUser = sessionData.session?.user;
+  if (!authUser) return null;
+
+  const { data, error } = await supabase
+    .from('kbm_profil')
+    .select('pengguna_id, email, nama, peran, guru_id, aktif')
+    .eq('pengguna_id', authUser.id)
+    .maybeSingle();
+
+  if (error || !data || !data.aktif) {
+    return null;
+  }
+
+  return {
+    id: data.pengguna_id as string,
+    email: (data.email as string) || authUser.email || '',
+    nama: data.nama as string,
+    peran: data.peran as 'admin' | 'petugas',
+    guru_id: (data.guru_id as number | null) ?? null,
+    aktif: Boolean(data.aktif),
+  };
+}
+
+export async function signInWithEmailPassword(
+  identifier: string,
+  password: string
+): Promise<{ user: AuthUser | null; needsClaimAdmin: boolean; authEmail: string }> {
+  const idErr = validateLoginIdentifier(identifier);
+  if (idErr) throw new Error(idErr);
+  const email = resolveLoginEmail(identifier);
+
+  const { data, error } = await supabase.auth.signInWithPassword({
+    email,
+    password,
+  });
+  if (error) unwrapError(error, 'Username/email atau kata sandi salah.');
+
+  const profil = await fetchCurrentUserProfile();
+  if (profil) {
+    return { user: profil, needsClaimAdmin: false, authEmail: profil.email };
+  }
+
+  const canClaim = await checkNeedsAdminSetup();
+  if (canClaim) {
+    return {
+      user: null,
+      needsClaimAdmin: true,
+      authEmail: data.user?.email || email,
+    };
+  }
+
+  await supabase.auth.signOut();
+  throw new Error('Akun Anda belum terdaftar atau sedang dinonaktifkan di kbm_profil.');
+}
+
+export async function signUpAndClaimFirstAdmin(
+  identifier: string,
+  nama: string,
+  password: string
+): Promise<AuthUser> {
+  const idErr = validateLoginIdentifier(identifier);
+  if (idErr) throw new Error(idErr);
+  const email = resolveLoginEmail(identifier);
+
+  const { data, error } = await supabase.auth.signUp({
+    email,
+    password,
+  });
+  if (error) unwrapError(error, 'Gagal membuat akun Admin.');
+
+  if (!data.session) {
+    throw new Error(
+      'Akun auth dibuat, silakan konfirmasi email Anda lalu masuk untuk menyelesaikan klaim Admin.'
+    );
+  }
+
+  const { error: claimErr } = await supabase.rpc('kbm_claim_first_admin', {
+    p_nama: nama.trim(),
+  });
+  if (claimErr) unwrapError(claimErr, 'Gagal mengklaim peran Admin pertama.');
+
+  const profil = await fetchCurrentUserProfile();
+  if (!profil) {
+    throw new Error('Gagal memuat profil Admin yang baru dibuat.');
+  }
+  return profil;
+}
+
+export async function claimFirstAdminForSignedInUser(nama: string): Promise<AuthUser> {
+  const { error } = await supabase.rpc('kbm_claim_first_admin', {
+    p_nama: nama.trim(),
+  });
+  if (error) unwrapError(error, 'Gagal mengklaim peran Admin.');
+  const profil = await fetchCurrentUserProfile();
+  if (!profil) throw new Error('Profil Admin tidak ditemukan.');
+  return profil;
+}
+
+export async function changeOwnPassword(newPassword: string): Promise<void> {
+  if (newPassword.length < 8) {
+    throw new Error('Kata sandi baru minimal 8 karakter.');
+  }
+  const { error } = await supabase.auth.updateUser({ password: newPassword });
+  if (error) unwrapError(error, 'Gagal mengganti kata sandi.');
+}
+
+export async function signOutUser(): Promise<void> {
+  await supabase.auth.signOut();
+}
+
+// ========================
+// PUBLIC READS (BERITA ACARA, REKAP, MASTER PUBLIK)
+// ========================
+export async function fetchPublicGuru(): Promise<Guru[]> {
+  const { data, error } = await supabase
+    .from('kbm_guru_publik')
+    .select('id, kode, nama, aktif')
+    .order('aktif', { ascending: false })
+    .order('nama', { ascending: true });
+  if (error) unwrapError(error, 'Gagal memuat daftar guru.');
+  return (data || []) as Guru[];
+}
+
+export async function fetchPublicKelas(): Promise<Kelas[]> {
+  const { data, error } = await supabase
+    .from('kbm_kelas')
+    .select('id, nama, jenis, aktif, jam_awal, jam_akhir')
+    .order('nama', { ascending: true });
+  if (error) unwrapError(error, 'Gagal memuat daftar kelas.');
+  const rows = (data || []) as Kelas[];
+  const rank = (j: string) => (j === 'reguler' ? 1 : j === 'P2ATQ' ? 2 : 3);
+  return rows.sort(
+    (a, b) => rank(a.jenis) - rank(b.jenis) || a.nama.localeCompare(b.nama, 'id', { numeric: true })
+  );
+}
+
+export async function fetchBeritaAcara(tanggal: string): Promise<BeritaAcaraResponse> {
+  const { data, error } = await supabase.rpc('kbm_get_berita_acara', {
+    p_tanggal: tanggal,
+  });
+  if (error) unwrapError(error, 'Gagal memuat Berita Acara.');
+  return data as BeritaAcaraResponse;
+}
+
+export async function fetchRekapRange(
+  startDate: string,
+  endDate: string,
+  guruId?: number
+): Promise<{ summaries: RekapGuruSummary[]; rawRows: RekapRawRow[] }> {
+  const { data, error } = await supabase.rpc('kbm_get_rekap', {
+    p_start: startDate,
+    p_end: endDate,
+    p_guru_id: guruId ?? null,
+  });
+  if (error) unwrapError(error, 'Gagal memuat rekap kehadiran.');
+  return data as { summaries: RekapGuruSummary[]; rawRows: RekapRawRow[] };
+}
+
+export async function fetchSchoolProfile(): Promise<SchoolProfile> {
+  const { data, error } = await supabase
+    .from('kbm_sekolah_profil')
+    .select(
+      'nama_sekolah, yayasan, npsn, alamat, telepon, email, website, tahun_ajaran, kepala_sekolah, logo_url'
+    )
+    .eq('id', 1)
+    .maybeSingle();
+
+  if (error || !data) {
+    return { ...DEFAULT_SCHOOL_PROFILE };
+  }
+
+  return {
+    nama_sekolah: String(data.nama_sekolah || ''),
+    yayasan: String(data.yayasan || ''),
+    npsn: String(data.npsn || ''),
+    alamat: String(data.alamat || ''),
+    telepon: String(data.telepon || ''),
+    email: String(data.email || ''),
+    website: String(data.website || ''),
+    tahun_ajaran: String(data.tahun_ajaran || ''),
+    kepala_sekolah: String(data.kepala_sekolah || ''),
+    logo_url: String(data.logo_url || ''),
+  };
+}
+
+// ========================
+// INPUT HARIAN (PETUGAS & ADMIN)
+// ========================
+export async function fetchDailySchedule(tanggal: string): Promise<DailyLoadResponse> {
+  const { data, error } = await supabase.rpc('kbm_get_daily_schedule', {
+    p_tanggal: tanggal,
+  });
+  if (error) unwrapError(error, 'Gagal memuat jadwal harian.');
+  return data as DailyLoadResponse;
+}
+
+export async function saveDailyAttendanceBatch(
+  tanggal: string,
+  items: Array<{
+    kelas_id: number;
+    jam: number;
+    guru_id: number;
+    mapel?: string;
+    status: string;
+    pengganti_guru_id: number | null;
+    tugas: string | null;
+    keterangan: string | null;
+  }>
+): Promise<{ savedCount: number; updatedCount: number; unchangedCount: number }> {
+  const { data, error } = await supabase.rpc('kbm_save_absensi_batch', {
+    p_tanggal: tanggal,
+    p_items: items,
+  });
+  if (error) unwrapError(error, 'Gagal menyimpan absensi.');
+  return data as { savedCount: number; updatedCount: number; unchangedCount: number };
+}
+
+export async function deleteAttendanceRow(rowId: number): Promise<void> {
+  const { error } = await supabase.rpc('kbm_delete_absensi_row', { p_id: rowId });
+  if (error) unwrapError(error, 'Gagal menghapus baris absensi.');
+}
+
+export async function deleteAttendanceDay(tanggal: string): Promise<number> {
+  const { data, error } = await supabase.rpc('kbm_delete_absensi_day', {
+    p_tanggal: tanggal,
+  });
+  if (error) unwrapError(error, 'Gagal menghapus absensi harian.');
+  return Number((data as { deleted?: number })?.deleted || 0);
+}
+
+// ========================
+// WAHA SUPABASE EDGE FUNCTION
+// ========================
+export async function fetchWahaSettings(): Promise<WahaSettings> {
+  const { data, error } = await supabase
+    .from('kbm_waha_settings')
+    .select('session_name, groups_json')
+    .eq('id', 1)
+    .maybeSingle();
+
+  if (error) unwrapError(error, 'Gagal memuat pengaturan WAHA.');
+
+  return {
+    session_name: (data?.session_name as string) || 'default',
+    groups: Array.isArray(data?.groups_json) ? (data.groups_json as WahaGroup[]) : [],
+    edge_function_name: WAHA_EDGE_FUNCTION,
+  };
+}
+
+export async function sendBeritaAcaraViaEdgeFunction(payload: {
+  session: string;
+  chatId: string;
+  groupId: string;
+  groupName: string;
+  imageBase64: string;
+  caption: string;
+  tanggal: string;
+}): Promise<void> {
+  const { data, error } = await supabase.functions.invoke(WAHA_EDGE_FUNCTION, {
+    body: {
+      target: payload.chatId,
+      message: payload.caption,
+      image: payload.imageBase64,
+      filename: `berita-acara-kbm-${payload.tanggal}.png`,
+    },
+  });
+
+  if (error) {
+    let detail = '';
+    const ctx = (error as { context?: Response }).context;
+    if (ctx && typeof ctx.text === 'function') {
+      try {
+        const raw = await ctx.text();
+        const parsed = JSON.parse(raw) as {
+          error?: string;
+          waha?: { message?: string; error?: string; raw?: string };
+        };
+        detail =
+          parsed.error ||
+          parsed.waha?.message ||
+          parsed.waha?.error ||
+          parsed.waha?.raw ||
+          raw;
+      } catch {
+        // fallback ke pesan default
+      }
+    }
+    throw new Error(
+      detail ||
+        (error instanceof Error
+          ? error.message
+          : `Gagal memanggil Edge Function "${WAHA_EDGE_FUNCTION}".`)
+    );
+  }
+
+  if (data && typeof data === 'object') {
+    const resObj = data as {
+      success?: boolean;
+      error?: string;
+      httpStatus?: number;
+      waha?: { message?: string; error?: string; raw?: string };
+    };
+    if (resObj.error) {
+      throw new Error(resObj.error);
+    }
+    if (resObj.success === false) {
+      const wahaMsg = resObj.waha?.message || resObj.waha?.error || resObj.waha?.raw;
+      throw new Error(wahaMsg || `WAHA mengembalikan status HTTP ${resObj.httpStatus || 'error'}.`);
+    }
+  }
+}
+
+// ========================
+// ADMIN MASTER & AUDIT LOGS
+// ========================
+async function writeAdminLog(
+  user: AuthUser,
+  aksi: 'simpan' | 'ubah' | 'hapus' | 'impor',
+  tabel: string,
+  kunci: string,
+  sebelum: Record<string, unknown> | null,
+  sesudah: Record<string, unknown> | null
+): Promise<void> {
+  await supabase.from('kbm_log').insert({
+    pengguna_id: user.id,
+    pengguna_nama: user.nama,
+    aksi,
+    tabel,
+    kunci,
+    sebelum,
+    sesudah,
+  });
+}
+
+export async function fetchAdminGuru(): Promise<Guru[]> {
+  const { data, error } = await supabase
+    .from('kbm_guru')
+    .select('id, kode, nama, aktif, kbm_guru_privat(nomor_hp)')
+    .order('aktif', { ascending: false })
+    .order('kode', { ascending: true });
+  if (error) unwrapError(error, 'Gagal memuat master guru.');
+
+  return (data || []).map((row) => {
+    const priv = row.kbm_guru_privat as { nomor_hp?: string } | { nomor_hp?: string }[] | null;
+    const hp = Array.isArray(priv) ? priv[0]?.nomor_hp : priv?.nomor_hp;
+    return {
+      id: row.id as number,
+      kode: row.kode as string,
+      nama: row.nama as string,
+      aktif: Boolean(row.aktif),
+      nomor_hp: hp || '',
+    };
+  });
+}
+
+export async function createAdminGuru(
+  user: AuthUser,
+  input: { kode: string; nama: string; nomor_hp: string }
+): Promise<void> {
+  const cleanKode = input.kode.trim().toUpperCase();
+  const cleanNama = input.nama.trim();
+  const { data, error } = await supabase
+    .from('kbm_guru')
+    .insert({ kode: cleanKode, nama: cleanNama, aktif: true })
+    .select('id')
+    .single();
+  if (error) unwrapError(error, 'Gagal menambah guru (kode mungkin sudah digunakan).');
+
+  const id = data.id as number;
+  await supabase
+    .from('kbm_guru_privat')
+    .upsert({ guru_id: id, nomor_hp: input.nomor_hp.trim() }, { onConflict: 'guru_id' });
+
+  await writeAdminLog(user, 'simpan', 'kbm_guru', cleanKode, null, {
+    id,
+    kode: cleanKode,
+    nama: cleanNama,
+  });
+}
+
+export async function updateAdminGuru(
+  user: AuthUser,
+  id: number,
+  patch: { aktif?: boolean; nomor_hp?: string; nama?: string; kode?: string }
+): Promise<void> {
+  if (patch.aktif !== undefined || patch.nama !== undefined || patch.kode !== undefined) {
+    const updateObj: Record<string, unknown> = {};
+    if (patch.aktif !== undefined) updateObj.aktif = patch.aktif;
+    if (patch.nama !== undefined) updateObj.nama = patch.nama.trim();
+    if (patch.kode !== undefined) updateObj.kode = patch.kode.trim().toUpperCase();
+    const { error } = await supabase.from('kbm_guru').update(updateObj).eq('id', id);
+    if (error) unwrapError(error, 'Gagal memperbarui data guru.');
+  }
+
+  if (patch.nomor_hp !== undefined) {
+    const { error } = await supabase
+      .from('kbm_guru_privat')
+      .upsert({ guru_id: id, nomor_hp: patch.nomor_hp.trim() }, { onConflict: 'guru_id' });
+    if (error) unwrapError(error, 'Gagal menyimpan nomor HP privat.');
+  }
+
+  await writeAdminLog(user, 'ubah', 'kbm_guru', String(id), null, patch as Record<string, unknown>);
+}
+
+export async function upsertAdminGuruBatch(
+  user: AuthUser,
+  items: Array<{ kode: string; nama: string; nomor_hp?: string }>
+): Promise<number> {
+  if (items.length === 0) return 0;
+
+  const chunkSize = 500;
+  for (let i = 0; i < items.length; i += chunkSize) {
+    const chunk = items.slice(i, i + chunkSize);
+    const guruRows = chunk.map((item) => ({
+      kode: item.kode.trim().toUpperCase(),
+      nama: item.nama.trim(),
+      aktif: true,
+    }));
+
+    const { data, error } = await supabase
+      .from('kbm_guru')
+      .upsert(guruRows, { onConflict: 'kode' })
+      .select('id, kode');
+    if (error) unwrapError(error, 'Gagal menyimpan batch guru.');
+
+    const idByKode = new Map<string, number>();
+    for (const row of data || []) {
+      idByKode.set(String(row.kode).toUpperCase(), row.id as number);
+    }
+
+    const hpRows = chunk
+      .filter((item) => item.nomor_hp !== undefined && item.nomor_hp.trim() !== '')
+      .map((item) => {
+        const guruId = idByKode.get(item.kode.trim().toUpperCase());
+        return guruId ? { guru_id: guruId, nomor_hp: item.nomor_hp!.trim() } : null;
+      })
+      .filter((r): r is { guru_id: number; nomor_hp: string } => r !== null);
+
+    if (hpRows.length > 0) {
+      const { error: hpErr } = await supabase
+        .from('kbm_guru_privat')
+        .upsert(hpRows, { onConflict: 'guru_id' });
+      if (hpErr) unwrapError(hpErr, 'Gagal menyimpan nomor HP privat guru.');
+    }
+  }
+
+  await writeAdminLog(user, 'impor', 'kbm_guru', `batch-tsv-${items.length}`, null, {
+    jumlah: items.length,
+  });
+  return items.length;
+}
+
+export async function deleteAdminGuru(user: AuthUser, id: number): Promise<void> {
+  const { error } = await supabase.from('kbm_guru').delete().eq('id', id);
+  if (error) {
+    throw new Error(
+      'Gagal menghapus guru (guru ini kemungkinan masih dipakai pada jadwal atau absensi tersimpan; gunakan tombol Nonaktif jika masih memiliki riwayat).'
+    );
+  }
+  await writeAdminLog(user, 'hapus', 'kbm_guru', String(id), { id }, null);
+}
+
+export async function createAdminKelas(
+  user: AuthUser,
+  input: {
+    nama: string;
+    jenis: 'reguler' | 'P2ATQ' | 'piket';
+    jam_awal?: number | null;
+    jam_akhir?: number | null;
+  }
+): Promise<void> {
+  const cleanNama = input.nama.trim();
+  const isP2atq = input.jenis === 'P2ATQ';
+  const jamAwal = isP2atq && input.jam_awal ? input.jam_awal : null;
+  const jamAkhir = isP2atq && input.jam_akhir ? input.jam_akhir : jamAwal;
+
+  const { data, error } = await supabase
+    .from('kbm_kelas')
+    .insert({
+      nama: cleanNama,
+      jenis: input.jenis,
+      aktif: true,
+      jam_awal: jamAwal,
+      jam_akhir: jamAkhir,
+    })
+    .select('id')
+    .single();
+  if (error) unwrapError(error, 'Gagal menambah kelas.');
+  await writeAdminLog(user, 'simpan', 'kbm_kelas', cleanNama, null, {
+    id: data.id,
+    nama: cleanNama,
+    jenis: input.jenis,
+    jam_awal: jamAwal,
+    jam_akhir: jamAkhir,
+  });
+}
+
+export async function toggleAdminKelas(id: number, aktif: boolean): Promise<void> {
+  const { error } = await supabase.from('kbm_kelas').update({ aktif }).eq('id', id);
+  if (error) unwrapError(error, 'Gagal memperbarui status kelas.');
+}
+
+export async function updateAdminKelasJam(
+  user: AuthUser,
+  id: number,
+  jamAwal: number | null,
+  jamAkhir: number | null
+): Promise<void> {
+  if ((jamAwal !== null && jamAkhir === null) || (jamAwal === null && jamAkhir !== null)) {
+    throw new Error('Isi kedua batas jam (Awal & Akhir), atau kosongkan keduanya untuk otomatis.');
+  }
+  if (jamAwal !== null && jamAkhir !== null && (jamAwal < 1 || jamAkhir > 12 || jamAkhir < jamAwal)) {
+    throw new Error('Rentang jam harus antara 1–12 dan Jam Akhir >= Jam Awal.');
+  }
+  const { error } = await supabase
+    .from('kbm_kelas')
+    .update({ jam_awal: jamAwal, jam_akhir: jamAkhir })
+    .eq('id', id);
+  if (error) unwrapError(error, 'Gagal memperbarui rentang jam kelas.');
+  await writeAdminLog(user, 'ubah', 'kbm_kelas', String(id), null, {
+    jam_awal: jamAwal,
+    jam_akhir: jamAkhir,
+  });
+}
+
+export async function upsertAdminKelasBatch(
+  user: AuthUser,
+  items: Array<{
+    nama: string;
+    jenis: 'reguler' | 'P2ATQ' | 'piket';
+    jam_awal?: number | null;
+    jam_akhir?: number | null;
+  }>
+): Promise<number> {
+  if (items.length === 0) return 0;
+
+  const chunkSize = 500;
+  for (let i = 0; i < items.length; i += chunkSize) {
+    const chunk = items.slice(i, i + chunkSize).map((item) => {
+      const isP2atq = item.jenis === 'P2ATQ';
+      const jamAwal = isP2atq && item.jam_awal ? item.jam_awal : null;
+      const jamAkhir = isP2atq && item.jam_akhir ? item.jam_akhir : jamAwal;
+      return {
+        nama: item.nama.trim(),
+        jenis: item.jenis,
+        aktif: true,
+        jam_awal: jamAwal,
+        jam_akhir: jamAkhir,
+      };
+    });
+    const { error } = await supabase.from('kbm_kelas').upsert(chunk, { onConflict: 'nama' });
+    if (error) unwrapError(error, 'Gagal menyimpan batch kelas.');
+  }
+
+  await writeAdminLog(user, 'impor', 'kbm_kelas', `batch-tsv-${items.length}`, null, {
+    jumlah: items.length,
+  });
+  return items.length;
+}
+
+export async function deleteAdminKelas(user: AuthUser, id: number): Promise<void> {
+  const { error } = await supabase.from('kbm_kelas').delete().eq('id', id);
+  if (error) {
+    throw new Error(
+      'Gagal menghapus kelas (kelas ini kemungkinan masih dipakai pada data absensi tersimpan; gunakan Nonaktif jika masih memiliki riwayat).'
+    );
+  }
+  await writeAdminLog(user, 'hapus', 'kbm_kelas', String(id), { id }, null);
+}
+
+export async function fetchAdminJadwal(hari: number): Promise<JadwalRow[]> {
+  const { data, error } = await supabase
+    .from('kbm_jadwal')
+    .select(
+      'id, kelas_id, hari, jam, mapel, guru_id, berlaku_mulai, kbm_kelas(nama, jenis), kbm_guru(kode, nama)'
+    )
+    .eq('hari', hari)
+    .order('berlaku_mulai', { ascending: false })
+    .order('jam', { ascending: true });
+  if (error) unwrapError(error, 'Gagal memuat jadwal.');
+
+  return (data || []).map((r) => {
+    const k = r.kbm_kelas as { nama?: string; jenis?: string } | null;
+    const g = r.kbm_guru as { kode?: string; nama?: string } | null;
+    return {
+      id: r.id as number,
+      kelas_id: r.kelas_id as number,
+      kelas_nama: k?.nama || '',
+      kelas_jenis: (k?.jenis as JadwalRow['kelas_jenis']) || 'reguler',
+      hari: r.hari as number,
+      jam: r.jam as number,
+      mapel: r.mapel as string,
+      guru_id: r.guru_id as number,
+      guru_kode: g?.kode || '',
+      guru_nama: g?.nama || '',
+      berlaku_mulai: r.berlaku_mulai as string,
+    };
+  });
+}
+
+export async function upsertAdminJadwal(
+  user: AuthUser,
+  input: {
+    kelas_id: number;
+    hari: number;
+    jam: number;
+    mapel: string;
+    guru_id: number;
+    berlaku_mulai: string;
+  }
+): Promise<void> {
+  const { error } = await supabase.from('kbm_jadwal').upsert(
+    {
+      kelas_id: input.kelas_id,
+      hari: input.hari,
+      jam: input.jam,
+      mapel: input.mapel.trim(),
+      guru_id: input.guru_id,
+      berlaku_mulai: input.berlaku_mulai,
+    },
+    { onConflict: 'kelas_id,hari,jam,berlaku_mulai' }
+  );
+  if (error) unwrapError(error, 'Gagal menyimpan versi jadwal.');
+
+  await writeAdminLog(
+    user,
+    'simpan',
+    'kbm_jadwal',
+    `${input.kelas_id}|${input.hari}|${input.jam}|${input.berlaku_mulai}`,
+    null,
+    input
+  );
+}
+
+export async function updateAdminJadwalById(
+  user: AuthUser,
+  id: number,
+  input: {
+    kelas_id: number;
+    hari: number;
+    jam: number;
+    mapel: string;
+    guru_id: number;
+    berlaku_mulai: string;
+  }
+): Promise<void> {
+  const payload = {
+    kelas_id: input.kelas_id,
+    hari: input.hari,
+    jam: input.jam,
+    mapel: input.mapel.trim(),
+    guru_id: input.guru_id,
+    berlaku_mulai: input.berlaku_mulai,
+  };
+  const { error } = await supabase.from('kbm_jadwal').update(payload).eq('id', id);
+  if (error) unwrapError(error, 'Gagal memperbarui jadwal (kombinasi kelas/hari/jam/tanggal mungkin sudah ada).');
+  await writeAdminLog(user, 'ubah', 'kbm_jadwal', String(id), null, payload);
+}
+
+export async function upsertAdminJadwalBatch(
+  user: AuthUser,
+  items: Array<{
+    kelas_id: number;
+    hari: number;
+    jam: number;
+    mapel: string;
+    guru_id: number;
+    berlaku_mulai: string;
+  }>
+): Promise<number> {
+  if (items.length === 0) return 0;
+
+  const chunkSize = 500;
+  for (let i = 0; i < items.length; i += chunkSize) {
+    const chunk = items.slice(i, i + chunkSize).map((item) => ({
+      kelas_id: item.kelas_id,
+      hari: item.hari,
+      jam: item.jam,
+      mapel: item.mapel.trim() || '-',
+      guru_id: item.guru_id,
+      berlaku_mulai: item.berlaku_mulai,
+    }));
+    const { error } = await supabase
+      .from('kbm_jadwal')
+      .upsert(chunk, { onConflict: 'kelas_id,hari,jam,berlaku_mulai' });
+    if (error) unwrapError(error, 'Gagal menyimpan batch jadwal.');
+  }
+
+  await writeAdminLog(user, 'impor', 'kbm_jadwal', `batch-tsv-${items.length}`, null, {
+    jumlah: items.length,
+  });
+  return items.length;
+}
+
+export async function deleteAdminJadwal(user: AuthUser, id: number): Promise<void> {
+  const { error } = await supabase.from('kbm_jadwal').delete().eq('id', id);
+  if (error) unwrapError(error, 'Gagal menghapus baris jadwal.');
+  await writeAdminLog(user, 'hapus', 'kbm_jadwal', String(id), { id }, null);
+}
+
+export async function deleteAdminJadwalByHari(user: AuthUser, hari: number): Promise<void> {
+  const { error } = await supabase.from('kbm_jadwal').delete().eq('hari', hari);
+  if (error) unwrapError(error, 'Gagal menghapus seluruh jadwal pada hari ini.');
+  await writeAdminLog(user, 'hapus', 'kbm_jadwal', `hari-${hari}`, { hari }, null);
+}
+
+export async function fetchAdminSlotP2atq(): Promise<SlotP2atqRow[]> {
+  const { data, error } = await supabase
+    .from('kbm_slot_p2atq')
+    .select('id, kelas_id, hari, jam_awal, jam_akhir, keterangan, berlaku_mulai, kbm_kelas(nama)')
+    .order('berlaku_mulai', { ascending: false })
+    .order('kelas_id', { ascending: true })
+    .order('jam_awal', { ascending: true });
+  if (error) unwrapError(error, 'Gagal memuat alokasi jam P2ATQ reguler.');
+
+  return (data || []).map((r) => {
+    const k = r.kbm_kelas as { nama?: string } | null;
+    return {
+      id: r.id as number,
+      kelas_id: r.kelas_id as number,
+      kelas_nama: k?.nama || '',
+      hari: r.hari as number,
+      jam_awal: r.jam_awal as number,
+      jam_akhir: r.jam_akhir as number,
+      keterangan: (r.keterangan as string) || 'Jam diisi P2ATQ',
+      berlaku_mulai: r.berlaku_mulai as string,
+    };
+  });
+}
+
+export async function upsertAdminSlotP2atq(
+  user: AuthUser,
+  input: {
+    kelas_id: number;
+    hari: number;
+    jam_awal: number;
+    jam_akhir: number;
+    keterangan: string;
+    berlaku_mulai: string;
+  }
+): Promise<void> {
+  const payload = {
+    kelas_id: input.kelas_id,
+    hari: input.hari,
+    jam_awal: input.jam_awal,
+    jam_akhir: input.jam_akhir,
+    keterangan: input.keterangan.trim() || 'Jam diisi P2ATQ',
+    berlaku_mulai: input.berlaku_mulai,
+  };
+  const { error } = await supabase
+    .from('kbm_slot_p2atq')
+    .upsert(payload, { onConflict: 'kelas_id,hari,jam_awal,berlaku_mulai' });
+  if (error) unwrapError(error, 'Gagal menyimpan alokasi jam P2ATQ.');
+  await writeAdminLog(
+    user,
+    'simpan',
+    'kbm_slot_p2atq',
+    `${input.kelas_id}|${input.hari}|${input.jam_awal}|${input.berlaku_mulai}`,
+    null,
+    payload
+  );
+}
+
+export async function updateAdminSlotP2atqById(
+  user: AuthUser,
+  id: number,
+  input: {
+    kelas_id: number;
+    hari: number;
+    jam_awal: number;
+    jam_akhir: number;
+    keterangan: string;
+    berlaku_mulai: string;
+  }
+): Promise<void> {
+  const payload = {
+    kelas_id: input.kelas_id,
+    hari: input.hari,
+    jam_awal: input.jam_awal,
+    jam_akhir: input.jam_akhir,
+    keterangan: input.keterangan.trim() || 'Jam diisi P2ATQ',
+    berlaku_mulai: input.berlaku_mulai,
+  };
+  const { error } = await supabase.from('kbm_slot_p2atq').update(payload).eq('id', id);
+  if (error) unwrapError(error, 'Gagal memperbarui alokasi jam P2ATQ (aturan mungkin sudah ada).');
+  await writeAdminLog(user, 'ubah', 'kbm_slot_p2atq', String(id), null, payload);
+}
+
+export async function upsertAdminSlotP2atqBatch(
+  user: AuthUser,
+  items: Array<{
+    kelas_id: number;
+    hari: number;
+    jam_awal: number;
+    jam_akhir: number;
+    keterangan: string;
+    berlaku_mulai: string;
+  }>
+): Promise<number> {
+  if (items.length === 0) return 0;
+
+  const chunkSize = 500;
+  for (let i = 0; i < items.length; i += chunkSize) {
+    const chunk = items.slice(i, i + chunkSize).map((item) => ({
+      kelas_id: item.kelas_id,
+      hari: item.hari,
+      jam_awal: item.jam_awal,
+      jam_akhir: item.jam_akhir,
+      keterangan: item.keterangan.trim() || 'Jam diisi P2ATQ',
+      berlaku_mulai: item.berlaku_mulai,
+    }));
+    const { error } = await supabase
+      .from('kbm_slot_p2atq')
+      .upsert(chunk, { onConflict: 'kelas_id,hari,jam_awal,berlaku_mulai' });
+    if (error) unwrapError(error, 'Gagal menyimpan batch jam P2ATQ.');
+  }
+
+  await writeAdminLog(user, 'impor', 'kbm_slot_p2atq', `batch-tsv-${items.length}`, null, {
+    jumlah: items.length,
+  });
+  return items.length;
+}
+
+export async function deleteAdminSlotP2atq(user: AuthUser, id: number): Promise<void> {
+  const { error } = await supabase.from('kbm_slot_p2atq').delete().eq('id', id);
+  if (error) unwrapError(error, 'Gagal menghapus alokasi jam P2ATQ.');
+  await writeAdminLog(user, 'hapus', 'kbm_slot_p2atq', String(id), { id }, null);
+}
+
+export async function fetchAdminPiket(): Promise<PiketRow[]> {
+  const { data, error } = await supabase
+    .from('kbm_piket')
+    .select('id, guru_id, hari, jam_awal, jam_akhir, berlaku_mulai, kbm_guru(kode, nama)')
+    .order('berlaku_mulai', { ascending: false })
+    .order('hari', { ascending: true });
+  if (error) unwrapError(error, 'Gagal memuat jadwal piket.');
+
+  return (data || []).map((r) => {
+    const g = r.kbm_guru as { kode?: string; nama?: string } | null;
+    return {
+      id: r.id as number,
+      guru_id: r.guru_id as number,
+      guru_kode: g?.kode || '',
+      guru_nama: g?.nama || '',
+      hari: r.hari as number,
+      jam_awal: r.jam_awal as number,
+      jam_akhir: r.jam_akhir as number,
+      berlaku_mulai: r.berlaku_mulai as string,
+    };
+  });
+}
+
+export async function upsertAdminPiket(
+  user: AuthUser,
+  input: {
+    guru_id: number;
+    hari: number;
+    jam_awal: number;
+    jam_akhir: number;
+    berlaku_mulai: string;
+  }
+): Promise<void> {
+  const { error } = await supabase.from('kbm_piket').upsert(input, {
+    onConflict: 'guru_id,hari,berlaku_mulai',
+  });
+  if (error) unwrapError(error, 'Gagal menyimpan jadwal piket.');
+  await writeAdminLog(
+    user,
+    'simpan',
+    'kbm_piket',
+    `${input.guru_id}|${input.hari}|${input.berlaku_mulai}`,
+    null,
+    input
+  );
+}
+
+export async function updateAdminPiketById(
+  user: AuthUser,
+  id: number,
+  input: {
+    guru_id: number;
+    hari: number;
+    jam_awal: number;
+    jam_akhir: number;
+    berlaku_mulai: string;
+  }
+): Promise<void> {
+  const { error } = await supabase.from('kbm_piket').update(input).eq('id', id);
+  if (error) unwrapError(error, 'Gagal memperbarui jadwal piket (kombinasi guru/hari/tanggal mungkin sudah ada).');
+  await writeAdminLog(user, 'ubah', 'kbm_piket', String(id), null, input);
+}
+
+export async function upsertAdminPiketBatch(
+  user: AuthUser,
+  items: Array<{
+    guru_id: number;
+    hari: number;
+    jam_awal: number;
+    jam_akhir: number;
+    berlaku_mulai: string;
+  }>
+): Promise<number> {
+  if (items.length === 0) return 0;
+
+  const chunkSize = 500;
+  for (let i = 0; i < items.length; i += chunkSize) {
+    const chunk = items.slice(i, i + chunkSize);
+    const { error } = await supabase
+      .from('kbm_piket')
+      .upsert(chunk, { onConflict: 'guru_id,hari,berlaku_mulai' });
+    if (error) unwrapError(error, 'Gagal menyimpan batch jadwal piket.');
+  }
+
+  await writeAdminLog(user, 'impor', 'kbm_piket', `batch-tsv-${items.length}`, null, {
+    jumlah: items.length,
+  });
+  return items.length;
+}
+
+export async function deleteAdminPiket(user: AuthUser, id: number): Promise<void> {
+  const { error } = await supabase.from('kbm_piket').delete().eq('id', id);
+  if (error) unwrapError(error, 'Gagal menghapus jadwal piket.');
+  await writeAdminLog(user, 'hapus', 'kbm_piket', String(id), { id }, null);
+}
+
+export async function fetchAdminLibur(): Promise<LiburRow[]> {
+  const { data, error } = await supabase
+    .from('kbm_libur')
+    .select('id, tanggal, tipe, keterangan')
+    .order('tanggal', { ascending: false });
+  if (error) unwrapError(error, 'Gagal memuat kalender libur.');
+  return (data || []) as LiburRow[];
+}
+
+export async function upsertAdminLibur(
+  user: AuthUser,
+  input: { tanggal: string; tipe: 'libur' | 'buka_khusus'; keterangan: string }
+): Promise<void> {
+  const { error } = await supabase
+    .from('kbm_libur')
+    .upsert(
+      { tanggal: input.tanggal, tipe: input.tipe, keterangan: input.keterangan.trim() },
+      { onConflict: 'tanggal' }
+    );
+  if (error) unwrapError(error, 'Gagal menyimpan kalender sekolah.');
+  await writeAdminLog(user, 'simpan', 'kbm_libur', input.tanggal, null, input);
+}
+
+export async function updateAdminLiburById(
+  user: AuthUser,
+  id: number,
+  input: { tanggal: string; tipe: 'libur' | 'buka_khusus'; keterangan: string }
+): Promise<void> {
+  const payload = {
+    tanggal: input.tanggal,
+    tipe: input.tipe,
+    keterangan: input.keterangan.trim(),
+  };
+  const { error } = await supabase.from('kbm_libur').update(payload).eq('id', id);
+  if (error) unwrapError(error, 'Gagal memperbarui kalender sekolah (tanggal mungkin sudah ada).');
+  await writeAdminLog(user, 'ubah', 'kbm_libur', String(id), null, payload);
+}
+
+export async function upsertAdminLiburBatch(
+  user: AuthUser,
+  items: Array<{ tanggal: string; tipe: 'libur' | 'buka_khusus'; keterangan: string }>
+): Promise<number> {
+  if (items.length === 0) return 0;
+
+  const chunkSize = 500;
+  for (let i = 0; i < items.length; i += chunkSize) {
+    const chunk = items.slice(i, i + chunkSize).map((item) => ({
+      tanggal: item.tanggal,
+      tipe: item.tipe,
+      keterangan: item.keterangan.trim(),
+    }));
+    const { error } = await supabase.from('kbm_libur').upsert(chunk, { onConflict: 'tanggal' });
+    if (error) unwrapError(error, 'Gagal menyimpan batch kalender libur.');
+  }
+
+  await writeAdminLog(user, 'impor', 'kbm_libur', `batch-tsv-${items.length}`, null, {
+    jumlah: items.length,
+  });
+  return items.length;
+}
+
+export async function deleteAdminLibur(user: AuthUser, id: number): Promise<void> {
+  const { error } = await supabase.from('kbm_libur').delete().eq('id', id);
+  if (error) unwrapError(error, 'Gagal menghapus entri kalender.');
+  await writeAdminLog(user, 'hapus', 'kbm_libur', String(id), { id }, null);
+}
+
+export interface AdminUserRow {
+  pengguna_id: string;
+  email: string;
+  nama: string;
+  peran: 'admin' | 'petugas';
+  guru_id: number | null;
+  guru_nama: string | null;
+  aktif: boolean;
+}
+
+export async function fetchAdminUsers(): Promise<AdminUserRow[]> {
+  const { data, error } = await supabase
+    .from('kbm_profil')
+    .select('pengguna_id, email, nama, peran, guru_id, aktif, kbm_guru(nama)')
+    .order('peran', { ascending: true })
+    .order('nama', { ascending: true });
+  if (error) unwrapError(error, 'Gagal memuat daftar akun.');
+
+  return (data || []).map((r) => {
+    const g = r.kbm_guru as { nama?: string } | null;
+    return {
+      pengguna_id: r.pengguna_id as string,
+      email: r.email as string,
+      nama: r.nama as string,
+      peran: r.peran as 'admin' | 'petugas',
+      guru_id: (r.guru_id as number | null) ?? null,
+      guru_nama: g?.nama || null,
+      aktif: Boolean(r.aktif),
+    };
+  });
+}
+
+async function invokeAdminUsersEdgeFunction(
+  body: Record<string, unknown>,
+  fallbackError: string
+): Promise<Record<string, unknown>> {
+  const { data, error } = await supabase.functions.invoke(ADMIN_USERS_EDGE_FUNCTION, {
+    body,
+  });
+
+  if (error) {
+    let detail = '';
+    const ctx = (error as { context?: Response }).context;
+    if (ctx && typeof ctx.text === 'function') {
+      try {
+        const raw = await ctx.text();
+        const parsed = JSON.parse(raw) as { error?: string; message?: string };
+        detail = parsed.error || parsed.message || '';
+      } catch {
+        // fallback ke pesan default
+      }
+    }
+    const rawMsg = error.message || '';
+    if (!detail && (rawMsg.includes('Failed to send') || rawMsg.includes('404'))) {
+      throw new Error(
+        `Edge Function "${ADMIN_USERS_EDGE_FUNCTION}" belum aktif atau belum di-deploy di Supabase.`
+      );
+    }
+    throw new Error(detail || rawMsg || fallbackError);
+  }
+
+  const parsed = (data || {}) as Record<string, unknown>;
+  if (parsed.error && typeof parsed.error === 'string') {
+    throw new Error(parsed.error);
+  }
+  return parsed;
+}
+
+export async function createAdminUser(input: {
+  email: string; // username atau email asli
+  nama: string;
+  peran: 'admin' | 'petugas';
+  guru_id: number | null;
+  password: string;
+}): Promise<void> {
+  const idErr = validateLoginIdentifier(input.email);
+  if (idErr) throw new Error(idErr);
+
+  await invokeAdminUsersEdgeFunction(
+    {
+      action: 'create',
+      identifier: input.email.trim().toLowerCase(),
+      nama: input.nama.trim(),
+      peran: input.peran,
+      guru_id: input.peran === 'petugas' ? input.guru_id : null,
+      password: input.password,
+    },
+    'Gagal membuat akun lewat Supabase Edge Function.'
+  );
+}
+
+export async function resetAdminUserPassword(
+  penggunaId: string,
+  newPassword: string
+): Promise<void> {
+  if (newPassword.length < 8) {
+    throw new Error('Kata sandi baru minimal 8 karakter.');
+  }
+  await invokeAdminUsersEdgeFunction(
+    {
+      action: 'reset_password',
+      pengguna_id: penggunaId,
+      password: newPassword,
+    },
+    'Gagal mereset kata sandi akun.'
+  );
+}
+
+export async function toggleAdminUser(
+  user: AuthUser,
+  penggunaId: string,
+  aktif: boolean
+): Promise<void> {
+  if (penggunaId === user.id && !aktif) {
+    throw new Error('Anda tidak dapat menonaktifkan akun Anda sendiri.');
+  }
+  const { error } = await supabase
+    .from('kbm_profil')
+    .update({ aktif })
+    .eq('pengguna_id', penggunaId);
+  if (error) unwrapError(error, 'Gagal memperbarui status akun.');
+  await writeAdminLog(user, 'ubah', 'kbm_profil', penggunaId, null, { aktif });
+}
+
+export async function deleteAdminUser(user: AuthUser, penggunaId: string): Promise<void> {
+  if (penggunaId === user.id) {
+    throw new Error('Anda tidak dapat menghapus akun Anda sendiri.');
+  }
+  await invokeAdminUsersEdgeFunction(
+    {
+      action: 'delete',
+      pengguna_id: penggunaId,
+    },
+    'Gagal menghapus akun secara permanen.'
+  );
+}
+
+export async function saveAdminWahaSettings(
+  user: AuthUser,
+  sessionName: string,
+  groups: WahaGroup[]
+): Promise<void> {
+  const { error } = await supabase.from('kbm_waha_settings').upsert(
+    {
+      id: 1,
+      session_name: sessionName.trim() || 'default',
+      groups_json: groups,
+    },
+    { onConflict: 'id' }
+  );
+  if (error) unwrapError(error, 'Gagal menyimpan pengaturan WAHA.');
+  await writeAdminLog(user, 'ubah', 'kbm_waha_settings', '1', null, {
+    session_name: sessionName,
+    group_count: groups.length,
+  });
+}
+
+export async function saveAdminSchoolProfile(
+  user: AuthUser,
+  input: SchoolProfile
+): Promise<SchoolProfile> {
+  const payload: SchoolProfile = {
+    nama_sekolah: input.nama_sekolah.trim(),
+    yayasan: input.yayasan.trim(),
+    npsn: input.npsn.trim(),
+    alamat: input.alamat.trim(),
+    telepon: input.telepon.trim(),
+    email: input.email.trim(),
+    website: input.website.trim(),
+    tahun_ajaran: input.tahun_ajaran.trim(),
+    kepala_sekolah: input.kepala_sekolah.trim(),
+    logo_url: input.logo_url.trim(),
+  };
+
+  const { error } = await supabase.from('kbm_sekolah_profil').upsert(
+    {
+      id: 1,
+      ...payload,
+      diubah_pada: new Date().toISOString(),
+    },
+    { onConflict: 'id' }
+  );
+  if (error) {
+    unwrapError(
+      error,
+      'Gagal menyimpan profil sekolah. Pastikan migrasi 001_kbm_schema.sql sudah dijalankan.'
+    );
+  }
+
+  await writeAdminLog(user, 'ubah', 'kbm_sekolah_profil', '1', null, {
+    nama_sekolah: payload.nama_sekolah,
+    yayasan: payload.yayasan,
+    npsn: payload.npsn,
+    tahun_ajaran: payload.tahun_ajaran,
+    kepala_sekolah: payload.kepala_sekolah,
+    has_logo: Boolean(payload.logo_url),
+  });
+
+  return payload;
+}
+
+export async function fetchAdminLogs(limit = 150): Promise<LogEntry[]> {
+  const { data, error } = await supabase
+    .from('kbm_log')
+    .select('id, waktu, pengguna_id, pengguna_nama, aksi, tabel, kunci, sebelum, sesudah')
+    .order('id', { ascending: false })
+    .limit(limit);
+  if (error) unwrapError(error, 'Gagal memuat riwayat perubahan.');
+  return (data || []) as LogEntry[];
+}
+
+export async function importLegacyBatch(
+  rows: Array<{
+    tanggal: string;
+    kelas: string;
+    jam: number;
+    mapel?: string;
+    guru: string;
+    status: string;
+    pengganti?: string;
+    tugas?: string;
+    keterangan?: string;
+  }>
+): Promise<{
+  totalInput: number;
+  imported: number;
+  skipped: number;
+  duplicatesRemoved: number;
+  errors: string[];
+}> {
+  const { data, error } = await supabase.rpc('kbm_import_absensi_batch', {
+    p_rows: rows,
+  });
+  if (error) unwrapError(error, 'Gagal mengimpor data lama.');
+  return data as {
+    totalInput: number;
+    imported: number;
+    skipped: number;
+    duplicatesRemoved: number;
+    errors: string[];
+  };
+}

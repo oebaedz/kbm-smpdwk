@@ -1,0 +1,6 @@
+{
+  "name": "Laporan KBM",
+  "description": "Aplikasi pencatatan kehadiran guru per jam pelajaran setiap hari, dengan fitur koreksi data yang aman, Berita Acara harian, rekap, dan kirim ke WhatsApp.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

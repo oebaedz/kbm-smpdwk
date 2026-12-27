@@ -1,0 +1,253 @@
+export type UserRole = 'admin' | 'petugas';
+
+export type AttendanceStatus = 'Hadir' | 'Izin' | 'Sakit' | 'Alpha' | 'Cuti';
+
+export type TugasOption = 'Ya' | 'Tidak';
+
+export type KelasJenis = 'reguler' | 'P2ATQ' | 'piket';
+
+export type LiburTipe = 'libur' | 'buka_khusus';
+
+export type LogAksi = 'simpan' | 'ubah' | 'hapus' | 'impor';
+
+export const ATTENDANCE_STATUSES: AttendanceStatus[] = [
+  'Hadir',
+  'Izin',
+  'Sakit',
+  'Alpha',
+  'Cuti',
+];
+
+export const HARI_NAMES = [
+  'Ahad',
+  'Senin',
+  'Selasa',
+  'Rabu',
+  'Kamis',
+  'Jumat',
+  'Sabtu',
+] as const;
+
+export interface AuthUser {
+  id: string; // Supabase auth.users UUID
+  email: string;
+  nama: string;
+  peran: UserRole;
+  guru_id: number | null;
+  aktif: boolean;
+}
+
+export interface Guru {
+  id: number;
+  kode: string;
+  nama: string;
+  aktif: boolean;
+  nomor_hp?: string | null; // Populated only for Admin
+}
+
+export interface Kelas {
+  id: number;
+  nama: string;
+  jenis: KelasJenis;
+  aktif: boolean;
+  jam_awal?: number | null;
+  jam_akhir?: number | null;
+}
+
+export interface JadwalRow {
+  id: number;
+  kelas_id: number;
+  kelas_nama?: string;
+  kelas_jenis?: KelasJenis;
+  hari: number; // -1=Semua Hari (P2ATQ), 0=Ahad .. 6=Sabtu
+  jam: number;
+  mapel: string;
+  guru_id: number;
+  guru_kode?: string;
+  guru_nama?: string;
+  berlaku_mulai: string; // YYYY-MM-DD
+}
+
+export interface PiketRow {
+  id: number;
+  guru_id: number;
+  guru_kode?: string;
+  guru_nama?: string;
+  hari: number;
+  jam_awal: number;
+  jam_akhir: number;
+  berlaku_mulai: string;
+}
+
+export interface SlotP2atqRow {
+  id: number;
+  kelas_id: number;
+  kelas_nama?: string;
+  hari: number; // -1=Semua Hari, 0=Ahad .. 6=Sabtu
+  jam_awal: number;
+  jam_akhir: number;
+  keterangan: string;
+  berlaku_mulai: string;
+}
+
+export interface LiburRow {
+  id: number;
+  tanggal: string;
+  tipe: LiburTipe;
+  keterangan: string;
+}
+
+export interface AbsensiScheduleRow {
+  key: string; // `${tanggal}|${kelas_id}|${jam}|${guru_id}`
+  id: number | null;
+  tanggal: string;
+  kelas_id: number;
+  kelas_nama: string;
+  kelas_jenis: KelasJenis;
+  jam: number;
+  mapel: string;
+  guru_id: number;
+  guru_kode: string;
+  guru_nama: string;
+  status: AttendanceStatus | '';
+  pengganti_guru_id: number | null;
+  pengganti_guru_nama: string | null;
+  tugas: TugasOption | '';
+  keterangan: string;
+  diubah_oleh_nama?: string | null;
+  diubah_pada?: string | null;
+}
+
+export interface DailyLoadResponse {
+  tanggal: string;
+  hari: number;
+  is_holiday: boolean;
+  holiday_reason: string | null;
+  can_edit: boolean;
+  edit_block_reason: string | null;
+  piket_today: PiketRow[];
+  rows: AbsensiScheduleRow[];
+  stats: {
+    total_jadwal: number; // excluding Piket
+    terisi: number; // excluding Piket
+    hadir: number; // excluding Piket
+    persentase: number; // 0-100
+  };
+}
+
+export interface BeritaAcaraSlotRow {
+  kelas_id: number;
+  kelas_nama: string;
+  kelas_jenis: KelasJenis;
+  jam: number;
+  ada_guru: boolean;
+  is_p2atq_slot?: boolean;
+  mapel: string;
+  guru_id: number | null;
+  guru_kode: string;
+  guru_nama: string;
+  status: AttendanceStatus | '';
+  pengganti_guru_nama: string | null;
+  tugas: TugasOption | null;
+  keterangan: string;
+}
+
+export interface BeritaAcaraResponse {
+  tanggal: string;
+  is_holiday: boolean;
+  holiday_reason: string | null;
+  total_terisi: number;
+  total_hadir: number;
+  total_jam_kosong: number;
+  persentase: number;
+  status_counts: Record<AttendanceStatus, number>;
+  piket_petugas: Array<{
+    guru_id: number;
+    guru_nama: string;
+    jam: number;
+    status: AttendanceStatus | '';
+  }>;
+  tidak_hadir: BeritaAcaraSlotRow[];
+  semua_jam: BeritaAcaraSlotRow[];
+}
+
+export interface RekapGuruSummary {
+  guru_id: number;
+  guru_kode: string;
+  guru_nama: string;
+  aktif: boolean;
+  hadir: number;
+  izin: number;
+  sakit: number;
+  alpha: number;
+  cuti: number;
+  total_mengajar: number;
+  persentase: number;
+  piket_hadir: number;
+  piket_total: number;
+}
+
+export interface RekapRawRow {
+  id: number;
+  tanggal: string;
+  kelas_nama: string;
+  kelas_jenis: KelasJenis;
+  jam: number;
+  guru_kode: string;
+  guru_nama: string;
+  status: AttendanceStatus;
+  pengganti_guru_nama: string | null;
+  tugas: TugasOption | null;
+  keterangan: string;
+}
+
+export interface LogEntry {
+  id: number;
+  waktu: string;
+  pengguna_id: string | null;
+  pengguna_nama: string;
+  aksi: LogAksi;
+  tabel: string;
+  kunci: string;
+  sebelum: Record<string, unknown> | null;
+  sesudah: Record<string, unknown> | null;
+}
+
+export interface WahaGroup {
+  id: string;
+  name: string;
+  chatId: string;
+}
+
+export interface WahaSettings {
+  session_name: string;
+  groups: WahaGroup[];
+  edge_function_name: string;
+}
+
+export interface SchoolProfile {
+  nama_sekolah: string;
+  yayasan: string;
+  npsn: string;
+  alamat: string;
+  telepon: string;
+  email: string;
+  website: string;
+  tahun_ajaran: string;
+  kepala_sekolah: string;
+  logo_url: string;
+}
+
+export const DEFAULT_SCHOOL_PROFILE: SchoolProfile = {
+  nama_sekolah: '',
+  yayasan: '',
+  npsn: '',
+  alamat: '',
+  telepon: '',
+  email: '',
+  website: '',
+  tahun_ajaran: '',
+  kepala_sekolah: '',
+  logo_url: '',
+};
+
