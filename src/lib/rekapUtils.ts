@@ -360,6 +360,8 @@ export interface RekapDisplaySummary extends RekapGuruSummary {
   piket_sakit: number;
   piket_alpha: number;
   piket_cuti: number;
+  ganti_hadir: number;
+  ganti_total: number;
   hadir_eff: number;
   izin_eff: number;
   sakit_eff: number;
@@ -402,10 +404,48 @@ export function buildRekapDisplaySummaries(
     string,
     { hadir: number; izin: number; sakit: number; alpha: number; cuti: number; total: number }
   >();
+  const gantiByKode = new Map<string, { hadir: number; total: number }>();
+  const cutiSubByKode = new Map<string, { guru_id: number; guru_nama: string; cuti: number }>();
 
   for (const r of nonHolidayRaw) {
-    const targetMap = r.kelas_jenis === 'piket' ? piketByKode : mengajarByKode;
-    const cur = targetMap.get(r.guru_kode) || {
+    if (r.kelas_jenis === 'piket') {
+      const cur = piketByKode.get(r.guru_kode) || {
+        hadir: 0,
+        izin: 0,
+        sakit: 0,
+        alpha: 0,
+        cuti: 0,
+        total: 0,
+      };
+      cur.total += 1;
+      if (r.status === 'Hadir') cur.hadir += 1;
+      else if (r.status === 'Izin') cur.izin += 1;
+      else if (r.status === 'Sakit') cur.sakit += 1;
+      else if (r.status === 'Alpha') cur.alpha += 1;
+      else if (r.status === 'Cuti') cur.cuti += 1;
+      piketByKode.set(r.guru_kode, cur);
+      continue;
+    }
+
+    // Opsi 1: jam pengalihan cuti dicatat sebagai Ganti pada guru pengganti,
+    // dan sebagai Cuti pada guru asli yang sedang cuti.
+    if (r.cuti_dari_guru_id && r.cuti_dari_guru_kode) {
+      const gCur = gantiByKode.get(r.guru_kode) || { hadir: 0, total: 0 };
+      gCur.total += 1;
+      if (r.status === 'Hadir') gCur.hadir += 1;
+      gantiByKode.set(r.guru_kode, gCur);
+
+      const cCur = cutiSubByKode.get(r.cuti_dari_guru_kode) || {
+        guru_id: r.cuti_dari_guru_id,
+        guru_nama: r.cuti_dari_guru_nama || r.cuti_dari_guru_kode,
+        cuti: 0,
+      };
+      cCur.cuti += 1;
+      cutiSubByKode.set(r.cuti_dari_guru_kode, cCur);
+      continue;
+    }
+
+    const cur = mengajarByKode.get(r.guru_kode) || {
       hadir: 0,
       izin: 0,
       sakit: 0,
@@ -419,13 +459,38 @@ export function buildRekapDisplaySummaries(
     else if (r.status === 'Sakit') cur.sakit += 1;
     else if (r.status === 'Alpha') cur.alpha += 1;
     else if (r.status === 'Cuti') cur.cuti += 1;
-    targetMap.set(r.guru_kode, cur);
+    mengajarByKode.set(r.guru_kode, cur);
   }
 
-  // Indeks bonus libur per guru_id & guru_kode
+  // Indeks bonus libur per guru_id & pastikan semua guru terkait tetap muncul
   const bonusById = new Map<number, { mengajar: number; piket: number }>();
   const baseList: RekapGuruSummary[] = [...summaries];
   const seenIds = new Set(baseList.map((s) => s.guru_id));
+  const seenKodes = new Set(baseList.map((s) => s.guru_kode));
+
+  for (const [kode, info] of cutiSubByKode.entries()) {
+    if (!seenIds.has(info.guru_id) && !seenKodes.has(kode)) {
+      seenIds.add(info.guru_id);
+      seenKodes.add(kode);
+      baseList.push({
+        guru_id: info.guru_id,
+        guru_kode: kode,
+        guru_nama: info.guru_nama,
+        aktif: true,
+        hadir: 0,
+        izin: 0,
+        sakit: 0,
+        alpha: 0,
+        cuti: 0,
+        total_mengajar: 0,
+        persentase: 0,
+        piket_hadir: 0,
+        piket_total: 0,
+        ganti_hadir: 0,
+        ganti_total: 0,
+      });
+    }
+  }
 
   if (autoHadirLibur && holidayData?.bonus_by_guru) {
     for (const b of holidayData.bonus_by_guru) {
@@ -450,6 +515,8 @@ export function buildRekapDisplaySummaries(
           persentase: 0,
           piket_hadir: 0,
           piket_total: 0,
+          ganti_hadir: 0,
+          ganti_total: 0,
         });
       }
     }
@@ -458,13 +525,26 @@ export function buildRekapDisplaySummaries(
   return baseList.map((s) => {
     const mRaw = mengajarByKode.get(s.guru_kode);
     const pkRaw = piketByKode.get(s.guru_kode);
+    const gRaw = gantiByKode.get(s.guru_kode);
+    const cSub = cutiSubByKode.get(s.guru_kode);
+
+    const cutiFromSub = cSub?.cuti ?? 0;
 
     const baseHadir = hasHolidayFilter ? (mRaw?.hadir ?? 0) : s.hadir;
     const baseIzin = hasHolidayFilter ? (mRaw?.izin ?? 0) : s.izin;
     const baseSakit = hasHolidayFilter ? (mRaw?.sakit ?? 0) : s.sakit;
     const baseAlpha = hasHolidayFilter ? (mRaw?.alpha ?? 0) : s.alpha;
-    const baseCuti = hasHolidayFilter ? (mRaw?.cuti ?? 0) : s.cuti;
-    const baseTotalMengajar = hasHolidayFilter ? (mRaw?.total ?? 0) : s.total_mengajar;
+    const baseCuti = hasHolidayFilter ? (mRaw?.cuti ?? 0) + cutiFromSub : s.cuti;
+    const baseTotalMengajar = hasHolidayFilter
+      ? (mRaw?.total ?? 0) + cutiFromSub
+      : s.total_mengajar;
+
+    const gantiHadir = hasHolidayFilter
+      ? (gRaw?.hadir ?? 0)
+      : (s.ganti_hadir ?? gRaw?.hadir ?? 0);
+    const gantiTotal = hasHolidayFilter
+      ? (gRaw?.total ?? 0)
+      : (s.ganti_total ?? gRaw?.total ?? 0);
 
     const basePiketHadir = hasHolidayFilter ? (pkRaw?.hadir ?? 0) : (pkRaw ? pkRaw.hadir : s.piket_hadir);
     const basePiketTotal = hasHolidayFilter ? (pkRaw?.total ?? 0) : (pkRaw ? pkRaw.total : s.piket_total);
@@ -502,6 +582,8 @@ export function buildRekapDisplaySummaries(
       persentase: totalMengajar > 0 ? (hadirMengajar / totalMengajar) * 100 : 0,
       piket_hadir: piketHadir,
       piket_total: piketTotal,
+      ganti_hadir: gantiHadir,
+      ganti_total: gantiTotal,
       include_piket: includePiket,
       piket_izin: piketIzin,
       piket_sakit: piketSakit,

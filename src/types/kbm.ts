@@ -18,6 +18,14 @@ export const ATTENDANCE_STATUSES: AttendanceStatus[] = [
   'Cuti',
 ];
 
+/** Opsi status harian (Cuti dikelola lewat Master Cuti & Pengganti). */
+export const DAILY_INPUT_STATUSES: AttendanceStatus[] = [
+  'Hadir',
+  'Izin',
+  'Sakit',
+  'Alpha',
+];
+
 export const HARI_NAMES = [
   'Ahad',
   'Senin',
@@ -97,6 +105,19 @@ export interface LiburRow {
   keterangan: string;
 }
 
+export interface CutiPengalihanRow {
+  id: number;
+  guru_cuti_id: number;
+  guru_cuti_kode?: string;
+  guru_cuti_nama?: string;
+  pengganti_guru_id: number;
+  pengganti_guru_kode?: string;
+  pengganti_guru_nama?: string;
+  tanggal_mulai: string;
+  tanggal_selesai: string;
+  keterangan: string;
+}
+
 export interface AbsensiScheduleRow {
   key: string; // `${tanggal}|${kelas_id}|${jam}|${guru_id}`
   id: number | null;
@@ -109,6 +130,9 @@ export interface AbsensiScheduleRow {
   guru_id: number;
   guru_kode: string;
   guru_nama: string;
+  cuti_dari_guru_id?: number | null;
+  cuti_dari_guru_nama?: string | null;
+  cuti_keterangan?: string;
   status: AttendanceStatus | '';
   pengganti_guru_id: number | null;
   pengganti_guru_nama: string | null;
@@ -146,6 +170,7 @@ export interface BeritaAcaraSlotRow {
   guru_id: number | null;
   guru_kode: string;
   guru_nama: string;
+  cuti_dari_guru_nama?: string | null;
   status: AttendanceStatus | '';
   pengganti_guru_nama: string | null;
   tugas: TugasOption | null;
@@ -187,6 +212,8 @@ export interface RekapGuruSummary {
   persentase: number;
   piket_hadir: number;
   piket_total: number;
+  ganti_hadir?: number;
+  ganti_total?: number;
 }
 
 export interface RekapHolidayBonusItem {
@@ -251,6 +278,9 @@ export interface RekapRawRow {
   jam: number;
   guru_kode: string;
   guru_nama: string;
+  cuti_dari_guru_id?: number | null;
+  cuti_dari_guru_kode?: string | null;
+  cuti_dari_guru_nama?: string | null;
   status: AttendanceStatus;
   pengganti_guru_nama: string | null;
   tugas: TugasOption | null;

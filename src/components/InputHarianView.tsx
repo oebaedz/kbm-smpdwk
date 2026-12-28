@@ -29,7 +29,7 @@ import {
   saveDailyAttendanceBatch,
 } from '../lib/kbmSupabaseService.ts';
 import {
-  ATTENDANCE_STATUSES,
+  DAILY_INPUT_STATUSES,
   type AbsensiScheduleRow,
   type AttendanceStatus,
   type AuthUser,
@@ -523,6 +523,7 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
           kelas_id: r.kelas_id,
           jam: r.jam,
           guru_id: r.guru_id,
+          cuti_dari_guru_id: r.kelas_jenis === 'piket' ? null : (r.cuti_dari_guru_id ?? null),
           mapel: r.mapel && r.mapel !== '-' && r.kelas_jenis !== 'piket' ? r.mapel : '',
           status: r.status,
           pengganti_guru_id: skipSubAndTask ? null : r.pengganti_guru_id,
@@ -761,25 +762,25 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
         key={row.key}
         className={`transition-colors ${
           insideGuruGroup
-            ? `p-3 sm:p-3.5 ${isHighlighted ? 'bg-rose-50/40' : 'bg-white'}`
-            : `rounded-2xl border bg-white p-3 sm:p-4 ${
+            ? `p-2.5 sm:p-3.5 ${isHighlighted ? 'bg-rose-50/40' : 'bg-white'}`
+            : `rounded-xl sm:rounded-2xl border bg-white p-2.5 sm:p-4 ${
                 isHighlighted
                   ? 'border-rose-400 bg-rose-50/30 ring-2 ring-rose-200'
                   : 'border-slate-200'
               }`
         }`}
       >
-        <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
           <div className="min-w-0 flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px] sm:text-xs text-slate-500">
+              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] sm:text-xs text-slate-500">
                 <span className="font-mono font-semibold text-slate-900">
                   {row.kelas_nama}
                 </span>
                 <span>·</span>
                 <span className="font-mono tabular-nums">Jam {row.jam}</span>
                 <span>·</span>
-                <span>{row.mapel}</span>
+                <span className="truncate max-w-[160px] sm:max-w-none">{row.mapel}</span>
                 {isHighlighted && missingReason && (
                   <>
                     <span>·</span>
@@ -788,7 +789,7 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
                 )}
               </div>
               {!insideGuruGroup && (
-                <div className="mt-0.5 sm:mt-1 flex items-center gap-1.5">
+                <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                   <span className="font-mono text-[11px] sm:text-xs text-slate-400 shrink-0">
                     {row.guru_kode}
                   </span>
@@ -797,34 +798,55 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
                   </span>
                 </div>
               )}
+              {(row.cuti_dari_guru_nama || row.status === 'Cuti') && (
+                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] sm:text-[11px]">
+                  {row.cuti_dari_guru_nama && (
+                    <span
+                      title={row.cuti_keterangan || undefined}
+                      className="inline-flex items-center rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 font-medium text-indigo-800"
+                    >
+                      Ganti: {row.cuti_dari_guru_nama} (Cuti)
+                    </span>
+                  )}
+                  {row.cuti_dari_guru_nama && row.cuti_keterangan && (
+                    <span className="text-slate-500 truncate max-w-[200px] sm:max-w-xs">
+                      {row.cuti_keterangan}
+                    </span>
+                  )}
+                  {row.status === 'Cuti' && (
+                    <span className="inline-flex items-center rounded-md border border-indigo-300 bg-indigo-100 px-1.5 py-0.5 font-semibold text-indigo-900">
+                      Riwayat: Cuti
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
 
             {user.peran === 'admin' && row.id !== null && (
               <button
                 type="button"
                 onClick={() => setRowToDelete(row)}
-                className="lg:hidden flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
+                className="lg:hidden flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
                 title="Hapus baris tersimpan (Admin)"
                 aria-label={`Hapus baris ${row.kelas_nama} Jam ${row.jam}`}
               >
-                <Trash2 className="w-4 h-4" />
+                <Trash2 className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
 
           <div className="flex items-center gap-1.5">
-            <div className="grid grid-cols-6 gap-1.5 sm:flex sm:flex-wrap sm:items-center sm:gap-1.5 flex-1 sm:flex-initial">
-              {ATTENDANCE_STATUSES.map((st: AttendanceStatus, idx: number) => {
+            <div className="grid grid-cols-4 gap-1 sm:flex sm:flex-wrap sm:items-center sm:gap-1.5 flex-1 sm:flex-initial">
+              {DAILY_INPUT_STATUSES.map((st: AttendanceStatus) => {
                 const active = row.status === st;
+                const shortLabel = st.charAt(0);
                 let activeCls = 'bg-teal-700 text-white border-teal-700';
                 if (active) {
                   if (st === 'Hadir') activeCls = 'bg-emerald-700 text-white border-emerald-700';
                   else if (st === 'Izin') activeCls = 'bg-sky-700 text-white border-sky-700';
                   else if (st === 'Sakit') activeCls = 'bg-amber-600 text-white border-amber-600';
                   else if (st === 'Alpha') activeCls = 'bg-rose-700 text-white border-rose-700';
-                  else if (st === 'Cuti') activeCls = 'bg-indigo-700 text-white border-indigo-700';
                 }
-                const mobileSpan = idx < 3 ? 'col-span-2' : 'col-span-3';
 
                 return (
                   <button
@@ -832,13 +854,16 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
                     type="button"
                     disabled={!daily?.can_edit}
                     onClick={() => updateRow(row.key, { status: st })}
-                    className={`${mobileSpan} rounded-xl border px-2 sm:px-3 py-2 text-xs font-semibold transition-colors min-h-[44px] sm:min-w-[60px] whitespace-nowrap ${
+                    title={st}
+                    aria-label={`${st} untuk ${row.kelas_nama} Jam ${row.jam}`}
+                    className={`rounded-lg sm:rounded-xl border px-1.5 sm:px-3 py-1.5 sm:py-2 text-xs font-semibold transition-colors min-h-[36px] sm:min-h-[40px] sm:min-w-[60px] whitespace-nowrap ${
                       active
                         ? activeCls
                         : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 disabled:opacity-50'
                     }`}
                   >
-                    {st}
+                    <span className="sm:hidden">{shortLabel}</span>
+                    <span className="hidden sm:inline">{st}</span>
                   </button>
                 );
               })}
@@ -848,7 +873,7 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
               <button
                 type="button"
                 onClick={() => setRowToDelete(row)}
-                className="hidden lg:flex ml-1 h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
+                className="hidden lg:flex ml-1 h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
                 title="Hapus baris tersimpan (Admin)"
                 aria-label={`Hapus baris ${row.kelas_nama} Jam ${row.jam}`}
               >
@@ -859,7 +884,7 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
         </div>
 
         {showExtra && (
-          <div className="mt-3 pt-3 border-t border-slate-100 space-y-2.5">
+          <div className="mt-2.5 pt-2.5 border-t border-slate-100 space-y-2">
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 sm:gap-3">
               {row.kelas_jenis !== 'piket' && (
                 <>
@@ -1103,7 +1128,7 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
 
       {/* Summary & Filter Toolbar */}
       {daily && !daily.is_holiday && (
-        <div className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 space-y-2.5 sm:space-y-3">
+        <div className="rounded-xl sm:rounded-2xl border border-slate-200 bg-white p-2.5 sm:p-4 space-y-2 sm:space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] sm:text-sm text-slate-600 tabular-nums">
               <span>
@@ -1217,12 +1242,19 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
               </div>
             </div>
           </div>
+
+          <p className="sm:hidden text-[10px] text-slate-500 leading-none pt-0.5">
+            Keterangan tombol: <strong className="text-emerald-700">H</strong> Hadir ·{' '}
+            <strong className="text-sky-700">I</strong> Izin ·{' '}
+            <strong className="text-amber-700">S</strong> Sakit ·{' '}
+            <strong className="text-rose-700">A</strong> Alpha
+          </p>
         </div>
       )}
 
       {/* Attendance Rows */}
       {!loading && daily && !daily.is_holiday && (
-        <div className="space-y-2.5">
+        <div className="space-y-1.5 sm:space-y-2.5">
           {rows.length === 0 ? (
             <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs sm:text-sm text-slate-500">
               Belum ada jadwal mengajar atau piket yang tersimpan untuk tanggal ini.

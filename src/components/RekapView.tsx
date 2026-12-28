@@ -82,7 +82,8 @@ function hasAnyRekapActivity(s: RekapGuruSummary): boolean {
       s.cuti +
       s.total_mengajar +
       s.piket_hadir +
-      s.piket_total >
+      s.piket_total +
+      (s.ganti_total ?? 0) >
     0
   );
 }
@@ -674,6 +675,8 @@ export const RekapView: React.FC<RekapViewProps> = ({
         sum.cuti += s.cuti_eff;
         sum.piketHadir += s.piket_hadir;
         sum.piketTotal += s.piket_total;
+        sum.gantiHadir += s.ganti_hadir;
+        sum.gantiTotal += s.ganti_total;
         return sum;
       },
       {
@@ -685,6 +688,8 @@ export const RekapView: React.FC<RekapViewProps> = ({
         cuti: 0,
         piketHadir: 0,
         piketTotal: 0,
+        gantiHadir: 0,
+        gantiTotal: 0,
       }
     );
     const pct = acc.efektif > 0 ? (acc.hadir / acc.efektif) * 100 : 0;
@@ -1324,6 +1329,11 @@ export const RekapView: React.FC<RekapViewProps> = ({
                   Piket: {singleSummary.piket_hadir}/{singleSummary.piket_total} jam
                   {includePiket ? ' (disertakan)' : ' (terpisah)'}
                 </div>
+                {singleSummary.ganti_total > 0 && (
+                  <div className="text-[11px] sm:text-xs text-indigo-700 font-medium tabular-nums">
+                    Ganti Cuti: {singleSummary.ganti_hadir}/{singleSummary.ganti_total} jam
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1599,7 +1609,7 @@ export const RekapView: React.FC<RekapViewProps> = ({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-6 gap-1 text-center rounded-xl bg-slate-50/90 border border-slate-100 py-2 px-1">
+                    <div className="grid grid-cols-7 gap-0.5 text-center rounded-xl bg-slate-50/90 border border-slate-100 py-2 px-1">
                       <div>
                         <div className="text-[10px] font-medium text-slate-500">H</div>
                         <div className="text-xs font-mono font-bold tabular-nums text-emerald-700">
@@ -1632,8 +1642,14 @@ export const RekapView: React.FC<RekapViewProps> = ({
                       </div>
                       <div>
                         <div className="text-[10px] font-medium text-slate-500">Piket</div>
-                        <div className="text-xs font-mono font-medium tabular-nums text-slate-700">
+                        <div className="text-[11px] font-mono font-medium tabular-nums text-slate-700">
                           {s.piket_hadir}/{s.piket_total}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] font-medium text-slate-500">Ganti</div>
+                        <div className="text-[11px] font-mono font-medium tabular-nums text-indigo-700">
+                          {s.ganti_total > 0 ? `${s.ganti_hadir}/${s.ganti_total}` : '—'}
                         </div>
                       </div>
                     </div>
@@ -1661,6 +1677,12 @@ export const RekapView: React.FC<RekapViewProps> = ({
                         <th className="py-3 px-3 text-right">Alpha</th>
                         <th className="py-3 px-3 text-right">Cuti</th>
                         <th className="py-3 px-3 text-right">Piket</th>
+                        <th
+                          className="py-3 px-3 text-right"
+                          title="Jam menggantikan guru yang sedang cuti (terpisah dari jam reguler)"
+                        >
+                          Ganti
+                        </th>
                         <th className="py-3 px-3 text-right">Persen</th>
                         <th className="py-3 px-2 w-7" />
                       </tr>
@@ -1701,6 +1723,9 @@ export const RekapView: React.FC<RekapViewProps> = ({
                           </td>
                           <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
                             {s.piket_hadir}/{s.piket_total}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-indigo-700">
+                            {s.ganti_total > 0 ? `${s.ganti_hadir}/${s.ganti_total}` : '—'}
                           </td>
                           <td className="py-2.5 px-3 text-right">
                             {renderPercentBadge(s.persentase_eff, s.jam_efektif > 0, 'sm')}
@@ -1857,7 +1882,7 @@ export const RekapView: React.FC<RekapViewProps> = ({
             </p>
           </div>
 
-          {/* Tabel Rekap (11 kolom) */}
+          {/* Tabel Rekap (12 kolom) */}
           <table className="w-full text-left border-collapse text-[11px] border border-slate-300">
             <thead>
               <tr className="bg-teal-800 text-white font-semibold">
@@ -1873,6 +1898,7 @@ export const RekapView: React.FC<RekapViewProps> = ({
                 <th className="py-2 px-1.5 text-right border border-teal-700 w-10">A</th>
                 <th className="py-2 px-1.5 text-right border border-teal-700 w-10">C</th>
                 <th className="py-2 px-2 text-center border border-teal-700 w-16">Piket</th>
+                <th className="py-2 px-2 text-center border border-teal-700 w-16">Ganti</th>
                 <th className="py-2 px-2 text-center border border-teal-700 w-20">Persen</th>
               </tr>
             </thead>
@@ -1913,6 +1939,9 @@ export const RekapView: React.FC<RekapViewProps> = ({
                     </td>
                     <td className="py-1.5 px-2 text-center border border-slate-200 font-mono tabular-nums text-slate-600">
                       {s.piket_hadir}/{s.piket_total}
+                    </td>
+                    <td className="py-1.5 px-2 text-center border border-slate-200 font-mono tabular-nums text-indigo-700">
+                      {s.ganti_total > 0 ? `${s.ganti_hadir}/${s.ganti_total}` : '—'}
                     </td>
                     <td
                       className="py-1.5 px-2 text-center border border-slate-200 font-mono font-bold tabular-nums"
@@ -1956,6 +1985,9 @@ export const RekapView: React.FC<RekapViewProps> = ({
                     </td>
                     <td className="py-2 px-2 text-center border border-slate-300 font-mono tabular-nums">
                       {exportTotals.piketHadir}/{exportTotals.piketTotal}
+                    </td>
+                    <td className="py-2 px-2 text-center border border-slate-300 font-mono tabular-nums text-indigo-800">
+                      {exportTotals.gantiTotal > 0 ? `${exportTotals.gantiHadir}/${exportTotals.gantiTotal}` : '—'}
                     </td>
                     <td
                       className="py-2 px-2 text-center border border-slate-300 font-mono font-bold tabular-nums"

@@ -8,6 +8,7 @@ import {
   DEFAULT_SCHOOL_PROFILE,
   type AuthUser,
   type BeritaAcaraResponse,
+  type CutiPengalihanRow,
   type DailyLoadResponse,
   type DokumenPengesahan,
   type DokumenPengesahanRingkasanItem,
@@ -410,6 +411,7 @@ export async function saveDailyAttendanceBatch(
     kelas_id: number;
     jam: number;
     guru_id: number;
+    cuti_dari_guru_id?: number | null;
     mapel?: string;
     status: string;
     pengganti_guru_id: number | null;
@@ -1198,6 +1200,121 @@ export async function deleteAdminLibur(user: AuthUser, id: number): Promise<void
   const { error } = await supabase.from('kbm_libur').delete().eq('id', id);
   if (error) unwrapError(error, 'Gagal menghapus entri kalender.');
   await writeAdminLog(user, 'hapus', 'kbm_libur', String(id), { id }, null);
+}
+
+// ========================
+// CUTI & PENGALIHAN PENGGANTI TETAP
+// ========================
+export async function fetchAdminCutiPengalihan(): Promise<CutiPengalihanRow[]> {
+  const { data, error } = await supabase
+    .from('kbm_cuti_pengalihan')
+    .select(
+      'id, guru_cuti_id, pengganti_guru_id, tanggal_mulai, tanggal_selesai, keterangan, guru_cuti:kbm_guru!kbm_cuti_pengalihan_guru_cuti_id_fkey(kode, nama), pengganti_guru:kbm_guru!kbm_cuti_pengalihan_pengganti_guru_id_fkey(kode, nama)'
+    )
+    .order('tanggal_selesai', { ascending: false })
+    .order('tanggal_mulai', { ascending: false });
+
+  if (error) {
+    // Jika migrasi 007 belum dijalankan, jangan blokir tab master lainnya
+    const msg = (error.message || '').toLowerCase();
+    if (msg.includes('kbm_cuti_pengalihan') && (msg.includes('does not exist') || msg.includes('schema cache'))) {
+      return [];
+    }
+    unwrapError(error, 'Gagal memuat daftar pengalihan cuti guru.');
+  }
+
+  return (data || []).map((r) => {
+    const gc = r.guru_cuti as { kode?: string; nama?: string } | null;
+    const pg = r.pengganti_guru as { kode?: string; nama?: string } | null;
+    return {
+      id: r.id as number,
+      guru_cuti_id: r.guru_cuti_id as number,
+      guru_cuti_kode: gc?.kode || '',
+      guru_cuti_nama: gc?.nama || '',
+      pengganti_guru_id: r.pengganti_guru_id as number,
+      pengganti_guru_kode: pg?.kode || '',
+      pengganti_guru_nama: pg?.nama || '',
+      tanggal_mulai: r.tanggal_mulai as string,
+      tanggal_selesai: r.tanggal_selesai as string,
+      keterangan: (r.keterangan as string) || '',
+    };
+  });
+}
+
+export async function createAdminCutiPengalihan(
+  user: AuthUser,
+  input: {
+    guru_cuti_id: number;
+    pengganti_guru_id: number;
+    tanggal_mulai: string;
+    tanggal_selesai: string;
+    keterangan: string;
+  }
+): Promise<void> {
+  if (input.guru_cuti_id === input.pengganti_guru_id) {
+    throw new Error('Guru pengganti harus berbeda dari guru yang cuti.');
+  }
+  if (input.tanggal_selesai < input.tanggal_mulai) {
+    throw new Error('Tanggal selesai tidak boleh lebih awal dari tanggal mulai.');
+  }
+  const payload = {
+    guru_cuti_id: input.guru_cuti_id,
+    pengganti_guru_id: input.pengganti_guru_id,
+    tanggal_mulai: input.tanggal_mulai,
+    tanggal_selesai: input.tanggal_selesai,
+    keterangan: input.keterangan.trim(),
+    dibuat_oleh: user.id,
+  };
+  const { error } = await supabase.from('kbm_cuti_pengalihan').insert(payload);
+  if (error) {
+    unwrapError(
+      error,
+      'Gagal menyimpan pengalihan cuti. Pastikan migrasi 007_kbm_cuti_pengalihan.sql sudah dijalankan.'
+    );
+  }
+  await writeAdminLog(
+    user,
+    'simpan',
+    'kbm_cuti_pengalihan',
+    `${input.guru_cuti_id}|${input.tanggal_mulai}..${input.tanggal_selesai}`,
+    null,
+    payload
+  );
+}
+
+export async function updateAdminCutiPengalihan(
+  user: AuthUser,
+  id: number,
+  input: {
+    guru_cuti_id: number;
+    pengganti_guru_id: number;
+    tanggal_mulai: string;
+    tanggal_selesai: string;
+    keterangan: string;
+  }
+): Promise<void> {
+  if (input.guru_cuti_id === input.pengganti_guru_id) {
+    throw new Error('Guru pengganti harus berbeda dari guru yang cuti.');
+  }
+  if (input.tanggal_selesai < input.tanggal_mulai) {
+    throw new Error('Tanggal selesai tidak boleh lebih awal dari tanggal mulai.');
+  }
+  const payload = {
+    guru_cuti_id: input.guru_cuti_id,
+    pengganti_guru_id: input.pengganti_guru_id,
+    tanggal_mulai: input.tanggal_mulai,
+    tanggal_selesai: input.tanggal_selesai,
+    keterangan: input.keterangan.trim(),
+  };
+  const { error } = await supabase.from('kbm_cuti_pengalihan').update(payload).eq('id', id);
+  if (error) unwrapError(error, 'Gagal memperbarui pengalihan cuti.');
+  await writeAdminLog(user, 'ubah', 'kbm_cuti_pengalihan', String(id), null, payload);
+}
+
+export async function deleteAdminCutiPengalihan(user: AuthUser, id: number): Promise<void> {
+  const { error } = await supabase.from('kbm_cuti_pengalihan').delete().eq('id', id);
+  if (error) unwrapError(error, 'Gagal menghapus pengalihan cuti.');
+  await writeAdminLog(user, 'hapus', 'kbm_cuti_pengalihan', String(id), { id }, null);
 }
 
 export interface AdminUserRow {

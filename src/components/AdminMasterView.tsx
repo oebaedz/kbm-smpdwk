@@ -4,6 +4,8 @@ import {
   Check,
   ClipboardPaste,
   Copy,
+  Eye,
+  EyeOff,
   ImagePlus,
   KeyRound,
   Pencil,
@@ -22,9 +24,11 @@ import {
 } from '../lib/authUtils.ts';
 import { useKbmCache, type MasterTabKey } from '../lib/KbmCacheContext.tsx';
 import {
+  createAdminCutiPengalihan,
   createAdminGuru,
   createAdminKelas,
   createAdminUser,
+  deleteAdminCutiPengalihan,
   deleteAdminGuru,
   deleteAdminJadwal,
   deleteAdminJadwalByHari,
@@ -33,6 +37,7 @@ import {
   deleteAdminPiket,
   deleteAdminSlotP2atq,
   deleteAdminUser,
+  fetchAdminCutiPengalihan,
   fetchAdminGuru,
   fetchAdminJadwal,
   fetchAdminLibur,
@@ -46,6 +51,7 @@ import {
   saveAdminWahaSettings,
   toggleAdminKelas,
   toggleAdminUser,
+  updateAdminCutiPengalihan,
   updateAdminGuru,
   updateAdminJadwalById,
   updateAdminKelasJam,
@@ -78,6 +84,7 @@ import {
 import {
   HARI_NAMES,
   type AuthUser,
+  type CutiPengalihanRow,
   type Guru,
   type JadwalRow,
   type Kelas,
@@ -231,6 +238,7 @@ const VALID_MASTER_TABS: MasterTabKey[] = [
   'jadwal',
   'slot_p2atq',
   'piket',
+  'cuti',
   'libur',
   'profil',
   'wa',
@@ -281,6 +289,9 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
     () => initialCachedMaster?.slotP2atqList ?? []
   );
   const [pikets, setPikets] = useState<PiketRow[]>(() => initialCachedMaster?.pikets ?? []);
+  const [cutiList, setCutiList] = useState<CutiPengalihanRow[]>(
+    () => initialCachedMaster?.cutiList ?? []
+  );
   const [liburs, setLiburs] = useState<LiburRow[]>(() => initialCachedMaster?.liburs ?? []);
   const [users, setUsers] = useState<AdminUserRow[]>(() => initialCachedMaster?.users ?? []);
   const [waha, setWaha] = useState<WahaSettings>(
@@ -320,12 +331,14 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
   const [jadwalSearch, setJadwalSearch] = useState('');
   const [slotSearch, setSlotSearch] = useState('');
   const [piketSearch, setPiketSearch] = useState('');
+  const [cutiSearch, setCutiSearch] = useState('');
   const [liburSearch, setLiburSearch] = useState('');
   const [akunSearch, setAkunSearch] = useState('');
 
   const [editingJadwalId, setEditingJadwalId] = useState<number | null>(null);
   const [editingSlotId, setEditingSlotId] = useState<number | null>(null);
   const [editingPiketId, setEditingPiketId] = useState<number | null>(null);
+  const [editingCutiId, setEditingCutiId] = useState<number | null>(null);
   const [editingLiburId, setEditingLiburId] = useState<number | null>(null);
 
   const [resetPwdTarget, setResetPwdTarget] = useState<AdminUserRow | null>(null);
@@ -412,9 +425,19 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
     keterangan: '',
   });
 
+  const [newCuti, setNewCuti] = useState({
+    guru_cuti_id: 0,
+    pengganti_guru_id: 0,
+    tanggal_mulai: todayDate,
+    tanggal_selesai: todayDate,
+    keterangan: '',
+  });
+  const [savingCuti, setSavingCuti] = useState(false);
+
   const [akunInputMode, setAkunInputMode] = useState<'single' | 'tsv'>('single');
   const [akunTsvText, setAkunTsvText] = useState('');
   const [savingAkunTsv, setSavingAkunTsv] = useState(false);
+  const [showNewUserPassword, setShowNewUserPassword] = useState(false);
   const [newUser, setNewUser] = useState({
     email: '',
     nama: '',
@@ -434,6 +457,7 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
       jRes: JadwalRow[],
       sRes: SlotP2atqRow[],
       pRes: PiketRow[],
+      cRes: CutiPengalihanRow[],
       lRes: LiburRow[],
       uRes: AdminUserRow[],
       wRes: WahaSettings
@@ -458,6 +482,7 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
       setJadwals(jRes);
       setSlotP2atqList(sRes);
       setPikets(pRes);
+      setCutiList(cRes);
       setLiburs(lRes);
       setUsers(uRes);
       setWaha(wRes);
@@ -466,6 +491,11 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
         setNewJadwal((prev) => ({ ...prev, guru_id: prev.guru_id || gRes[0].id }));
         setNewPiket((prev) => ({ ...prev, guru_id: prev.guru_id || gRes[0].id }));
         setNewUser((prev) => ({ ...prev, guru_id: prev.guru_id || gRes[0].id }));
+        setNewCuti((prev) => ({
+          ...prev,
+          guru_cuti_id: prev.guru_cuti_id || gRes[0].id,
+          pengganti_guru_id: prev.pengganti_guru_id || (gRes[1]?.id ?? gRes[0].id),
+        }));
       }
       if (kRes.length > 0) {
         const firstClass = kRes.find((k) => k.jenis !== 'piket') || kRes[0];
@@ -497,6 +527,7 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
           cachedJadwalForHari,
           cached.data.slotP2atqList,
           cached.data.pikets,
+          cached.data.cutiList ?? [],
           cached.data.liburs,
           cached.data.users,
           cached.data.waha
@@ -509,12 +540,13 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
       }
 
       try {
-        const [gRes, kRes, jRes, sRes, pRes, lRes, uRes, wRes] = await Promise.all([
+        const [gRes, kRes, jRes, sRes, pRes, cRes, lRes, uRes, wRes] = await Promise.all([
           fetchAdminGuru(),
           fetchPublicKelas(),
           fetchAdminJadwal(jadwalHariFilter),
           fetchAdminSlotP2atq(),
           fetchAdminPiket(),
+          fetchAdminCutiPengalihan(),
           fetchAdminLibur(),
           fetchAdminUsers(),
           fetchWahaSettings(),
@@ -530,6 +562,7 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
           jadwalsByHari: prevByHari,
           slotP2atqList: sRes,
           pikets: pRes,
+          cutiList: cRes,
           liburs: lRes,
           users: uRes,
           waha: wRes,
@@ -538,7 +571,7 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
         setPublicKelasCache(kRes);
         setWahaSettingsCache(wRes);
 
-        applyMasterData(gRes, kRes, jRes, sRes, pRes, lRes, uRes, wRes);
+        applyMasterData(gRes, kRes, jRes, sRes, pRes, cRes, lRes, uRes, wRes);
       } catch (err) {
         toastError(err, 'Gagal memuat data master.');
       }
@@ -653,6 +686,21 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
       );
     });
   }, [pikets, piketSearch]);
+
+  const filteredCuti = useMemo(() => {
+    const q = cutiSearch.trim().toLowerCase();
+    if (!q) return cutiList;
+    return cutiList.filter(
+      (c) =>
+        (c.guru_cuti_nama || '').toLowerCase().includes(q) ||
+        (c.guru_cuti_kode || '').toLowerCase().includes(q) ||
+        (c.pengganti_guru_nama || '').toLowerCase().includes(q) ||
+        (c.pengganti_guru_kode || '').toLowerCase().includes(q) ||
+        c.tanggal_mulai.includes(q) ||
+        c.tanggal_selesai.includes(q) ||
+        c.keterangan.toLowerCase().includes(q)
+    );
+  }, [cutiList, cutiSearch]);
 
   const filteredLiburs = useMemo(() => {
     const q = liburSearch.trim().toLowerCase();
@@ -1133,6 +1181,67 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
     }
   };
 
+  const handleSaveCuti = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newCuti.guru_cuti_id || !newCuti.pengganti_guru_id) {
+      notifyErr('Pilih guru yang cuti dan guru pengganti tetap.');
+      return;
+    }
+    if (newCuti.guru_cuti_id === newCuti.pengganti_guru_id) {
+      notifyErr('Guru pengganti harus berbeda dari guru yang cuti.');
+      return;
+    }
+    if (newCuti.tanggal_selesai < newCuti.tanggal_mulai) {
+      notifyErr('Tanggal selesai tidak boleh lebih awal dari tanggal mulai.');
+      return;
+    }
+    setSavingCuti(true);
+    try {
+      if (editingCutiId !== null) {
+        await updateAdminCutiPengalihan(user, editingCutiId, newCuti);
+        setEditingCutiId(null);
+        notifyOk('Pengalihan jadwal cuti berhasil diperbarui.');
+      } else {
+        await createAdminCutiPengalihan(user, newCuti);
+        notifyOk('Pengalihan jadwal cuti berhasil ditambahkan.');
+      }
+      setNewCuti((prev) => ({
+        ...prev,
+        tanggal_mulai: todayDate,
+        tanggal_selesai: todayDate,
+        keterangan: '',
+      }));
+      await loadAll();
+    } catch (err) {
+      notifyErr(err);
+    } finally {
+      setSavingCuti(false);
+    }
+  };
+
+  const startEditCuti = (c: CutiPengalihanRow) => {
+    setEditingCutiId(c.id);
+    setNewCuti({
+      guru_cuti_id: c.guru_cuti_id,
+      pengganti_guru_id: c.pengganti_guru_id,
+      tanggal_mulai: c.tanggal_mulai,
+      tanggal_selesai: c.tanggal_selesai,
+      keterangan: c.keterangan,
+    });
+    scrollToForm('master-form-cuti');
+  };
+
+  const handleDeleteCuti = async (id: number) => {
+    try {
+      await deleteAdminCutiPengalihan(user, id);
+      if (editingCutiId === id) setEditingCutiId(null);
+      await loadAll();
+      notifyOk('Data pengalihan cuti berhasil dihapus.');
+    } catch (err) {
+      notifyErr(err);
+    }
+  };
+
   const handleAddUser = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
@@ -1356,6 +1465,7 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
               { id: 'jadwal', label: 'Jadwal' },
               { id: 'slot_p2atq', label: 'Jam P2ATQ' },
               { id: 'piket', label: 'Piket' },
+              { id: 'cuti', label: 'Cuti' },
               { id: 'libur', label: 'Libur' },
               { id: 'profil', label: 'Profil' },
               { id: 'wa', label: 'WhatsApp' },
@@ -1371,6 +1481,7 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
                 setEditingJadwalId(null);
                 setEditingSlotId(null);
                 setEditingPiketId(null);
+                setEditingCutiId(null);
                 setEditingLiburId(null);
               }}
               className={`px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-[11px] sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[36px] sm:min-h-[38px] ${
@@ -3291,6 +3402,314 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
         </div>
       )}
 
+      {/* TAB: CUTI & PENGGANTI TETAP */}
+      {tab === 'cuti' && (
+        <div className="space-y-4">
+          <div className="rounded-2xl border border-indigo-200 bg-indigo-50/60 p-3.5 sm:p-4 text-xs text-indigo-900 space-y-1">
+            <p className="font-semibold">Pengalihan Jadwal Sementara untuk Guru Cuti</p>
+            <p className="text-indigo-800/90 leading-relaxed">
+              Selama rentang tanggal cuti, jam mengajar guru yang cuti otomatis dialihkan ke <strong>guru pengganti tetap</strong> di Input Harian &amp; Berita Acara agar petugas piket dapat memantau kehadiran pengganti (H/I/S/A). Di Rekap Guru, guru yang cuti tetap muncul dengan hitungan <strong>Cuti</strong>, sedangkan guru pengganti dicatat terpisah pada kolom <strong>Ganti</strong>.
+            </p>
+          </div>
+
+          <div
+            id="master-form-cuti"
+            className="rounded-2xl border border-slate-200 bg-white p-4 space-y-4 scroll-mt-20"
+          >
+            {editingCutiId !== null && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-teal-200 bg-teal-50 px-3 py-2 text-xs text-teal-900">
+                <span>Mode edit pengalihan cuti aktif.</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingCutiId(null);
+                    setNewCuti((prev) => ({
+                      ...prev,
+                      tanggal_mulai: todayDate,
+                      tanggal_selesai: todayDate,
+                      keterangan: '',
+                    }));
+                  }}
+                  className="font-semibold text-teal-800 hover:underline"
+                >
+                  Batal Edit
+                </button>
+              </div>
+            )}
+
+            <form
+              onSubmit={handleSaveCuti}
+              className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end"
+            >
+              <div className="sm:col-span-3">
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Guru Cuti
+                </label>
+                <select
+                  required
+                  value={newCuti.guru_cuti_id}
+                  onChange={(e) =>
+                    setNewCuti({ ...newCuti, guru_cuti_id: Number(e.target.value) })
+                  }
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm min-h-[40px] sm:min-h-[44px]"
+                >
+                  {gurus
+                    .filter((g) => g.aktif)
+                    .map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.kode} — {g.nama}
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              <div className="sm:col-span-3">
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Pengganti Tetap
+                </label>
+                <select
+                  required
+                  value={newCuti.pengganti_guru_id}
+                  onChange={(e) =>
+                    setNewCuti({ ...newCuti, pengganti_guru_id: Number(e.target.value) })
+                  }
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm min-h-[40px] sm:min-h-[44px]"
+                >
+                  {gurus
+                    .filter((g) => g.aktif)
+                    .map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.kode} — {g.nama}
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              <div className="sm:col-span-3">
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Tanggal Mulai
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={newCuti.tanggal_mulai}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setNewCuti((prev) => ({
+                      ...prev,
+                      tanggal_mulai: v,
+                      tanggal_selesai: prev.tanggal_selesai < v ? v : prev.tanggal_selesai,
+                    }));
+                  }}
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm tabular-nums min-h-[40px] sm:min-h-[44px]"
+                />
+              </div>
+
+              <div className="sm:col-span-3">
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Tanggal Selesai
+                </label>
+                <input
+                  type="date"
+                  required
+                  min={newCuti.tanggal_mulai}
+                  value={newCuti.tanggal_selesai}
+                  onChange={(e) =>
+                    setNewCuti({ ...newCuti, tanggal_selesai: e.target.value })
+                  }
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm tabular-nums min-h-[40px] sm:min-h-[44px]"
+                />
+              </div>
+
+              <div className="sm:col-span-9">
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Keterangan (Opsional)
+                </label>
+                <input
+                  type="text"
+                  value={newCuti.keterangan}
+                  onChange={(e) => setNewCuti({ ...newCuti, keterangan: e.target.value })}
+                  placeholder="Contoh: Cuti melahirkan / Cuti umrah"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm min-h-[40px] sm:min-h-[44px]"
+                />
+              </div>
+
+              <div className="sm:col-span-3 flex justify-end">
+                <button
+                  type="submit"
+                  disabled={savingCuti}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-xl bg-teal-700 px-5 py-2 text-sm font-medium text-white hover:bg-teal-800 disabled:opacity-50 min-h-[40px] sm:min-h-[44px] whitespace-nowrap"
+                >
+                  {editingCutiId !== null ? (
+                    <>
+                      <Save className="w-4 h-4" />
+                      {savingCuti ? 'Menyimpan...' : 'Simpan Perubahan'}
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="w-4 h-4" />
+                      {savingCuti ? 'Menyimpan...' : 'Simpan Cuti'}
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <SearchBar
+            value={cutiSearch}
+            onChange={setCutiSearch}
+            placeholder="Cari guru cuti, pengganti, tanggal, atau keterangan..."
+            count={filteredCuti.length}
+            total={cutiList.length}
+          />
+
+          {/* Mobile cards */}
+          <div className="md:hidden space-y-2.5">
+            {filteredCuti.length === 0 ? (
+              <div className="rounded-2xl border border-slate-200 bg-white px-4 py-6 text-center text-xs text-slate-500">
+                {cutiList.length === 0
+                  ? 'Belum ada data pengalihan guru cuti.'
+                  : 'Tidak ada data cuti yang cocok dengan pencarian.'}
+              </div>
+            ) : (
+              filteredCuti.map((c) => {
+                const isActiveToday =
+                  todayDate >= c.tanggal_mulai && todayDate <= c.tanggal_selesai;
+                return (
+                  <div
+                    key={c.id}
+                    className={`rounded-2xl border bg-white p-3.5 flex items-start justify-between gap-2 ${
+                      editingCutiId === c.id
+                        ? 'border-teal-400 ring-1 ring-teal-200'
+                        : 'border-slate-200'
+                    }`}
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-semibold text-slate-900">
+                          {c.guru_cuti_nama || c.guru_cuti_kode}
+                        </span>
+                        <span className="text-[11px] text-slate-400">→</span>
+                        <span className="text-xs font-semibold text-indigo-800">
+                          {c.pengganti_guru_nama || c.pengganti_guru_kode}
+                        </span>
+                        {isActiveToday && (
+                          <span className="rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800">
+                            Aktif
+                          </span>
+                        )}
+                      </div>
+                      <div className="font-mono text-[11px] text-slate-600 tabular-nums">
+                        {formatShortDateIndo(c.tanggal_mulai)} s.d.{' '}
+                        {formatShortDateIndo(c.tanggal_selesai)}
+                      </div>
+                      {c.keterangan && (
+                        <p className="text-xs text-slate-500">{c.keterangan}</p>
+                      )}
+                    </div>
+                    <div className="inline-flex items-center gap-0.5 shrink-0">
+                      <EditRowButton
+                        onClick={() => startEditCuti(c)}
+                        active={editingCutiId === c.id}
+                        ariaLabel={`Edit cuti ${c.guru_cuti_nama || c.id}`}
+                      />
+                      <ConfirmDeleteButton
+                        confirmKey={`cuti-${c.id}`}
+                        activeKey={confirmDeleteKey}
+                        setActiveKey={setConfirmDeleteKey}
+                        onConfirm={() => handleDeleteCuti(c.id)}
+                        ariaLabel={`Hapus cuti ${c.guru_cuti_nama || c.id}`}
+                      />
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {/* Desktop table */}
+          <div className="hidden md:block rounded-2xl border border-slate-200 bg-white overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs sm:text-sm">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] sm:text-xs font-semibold text-slate-600">
+                  <th className="py-2.5 px-3">Guru Cuti</th>
+                  <th className="py-2.5 px-3">Pengganti Tetap</th>
+                  <th className="py-2.5 px-3">Rentang Tanggal</th>
+                  <th className="py-2.5 px-3">Keterangan</th>
+                  <th className="py-2.5 px-3 text-right">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredCuti.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-6 text-center text-slate-500 text-xs">
+                      {cutiList.length === 0
+                        ? 'Belum ada data pengalihan guru cuti.'
+                        : 'Tidak ada data cuti yang cocok dengan pencarian.'}
+                    </td>
+                  </tr>
+                ) : (
+                  filteredCuti.map((c) => {
+                    const isActiveToday =
+                      todayDate >= c.tanggal_mulai && todayDate <= c.tanggal_selesai;
+                    return (
+                      <tr
+                        key={c.id}
+                        className={editingCutiId === c.id ? 'bg-teal-50/50' : undefined}
+                      >
+                        <td className="py-2 px-3">
+                          <span className="font-mono text-xs text-slate-400 mr-1.5">
+                            {c.guru_cuti_kode}
+                          </span>
+                          <span className="font-medium text-slate-900">
+                            {c.guru_cuti_nama}
+                          </span>
+                        </td>
+                        <td className="py-2 px-3">
+                          <span className="font-mono text-xs text-indigo-400 mr-1.5">
+                            {c.pengganti_guru_kode}
+                          </span>
+                          <span className="font-medium text-indigo-900">
+                            {c.pengganti_guru_nama}
+                          </span>
+                        </td>
+                        <td className="py-2 px-3 font-mono text-xs tabular-nums whitespace-nowrap">
+                          {formatShortDateIndo(c.tanggal_mulai)} s.d.{' '}
+                          {formatShortDateIndo(c.tanggal_selesai)}
+                          {isActiveToday && (
+                            <span className="ml-2 rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-sans font-medium text-emerald-800">
+                              Aktif
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2 px-3 text-slate-600">{c.keterangan || '—'}</td>
+                        <td className="py-2 px-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-0.5">
+                            <EditRowButton
+                              onClick={() => startEditCuti(c)}
+                              active={editingCutiId === c.id}
+                              ariaLabel={`Edit cuti ${c.guru_cuti_nama || c.id}`}
+                            />
+                            <ConfirmDeleteButton
+                              confirmKey={`cuti-${c.id}`}
+                              activeKey={confirmDeleteKey}
+                              setActiveKey={setConfirmDeleteKey}
+                              onConfirm={() => handleDeleteCuti(c.id)}
+                              ariaLabel={`Hapus cuti ${c.guru_cuti_nama || c.id}`}
+                            />
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {/* TAB: LIBUR */}
       {tab === 'libur' && (
         <div className="space-y-4">
@@ -3711,15 +4130,30 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
                 </div>
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-slate-600 mb-1">Kata Sandi</label>
-                  <input
-                    type="password"
-                    required
-                    minLength={8}
-                    value={newUser.password}
-                    onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
-                    placeholder="Min. 8 karakter"
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm min-h-[40px] sm:min-h-[44px]"
-                  />
+                  <div className="relative">
+                    <input
+                      type={showNewUserPassword ? 'text' : 'password'}
+                      required
+                      minLength={8}
+                      value={newUser.password}
+                      onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
+                      placeholder="Min. 8 karakter"
+                      className="w-full rounded-xl border border-slate-300 pl-3 pr-10 py-2 text-xs sm:text-sm min-h-[40px] sm:min-h-[44px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowNewUserPassword((v) => !v)}
+                      aria-label={showNewUserPassword ? 'Sembunyikan kata sandi' : 'Lihat kata sandi'}
+                      title={showNewUserPassword ? 'Sembunyikan kata sandi' : 'Lihat kata sandi'}
+                      className="absolute right-1 top-1/2 -translate-y-1/2 flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    >
+                      {showNewUserPassword ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
                 </div>
                 <div className="sm:col-span-12 flex justify-end">
                   <button

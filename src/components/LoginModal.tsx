@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { KeyRound, Lock, ShieldCheck, X } from 'lucide-react';
+import { Eye, EyeOff, KeyRound, Lock, ShieldCheck, X } from 'lucide-react';
 import {
   claimFirstAdminForSignedInUser,
   signInWithEmailPassword,
@@ -24,6 +24,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const [nama, setNama] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [claimStep, setClaimStep] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -165,16 +166,27 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">
                   Kata Sandi
                 </label>
-                <input
-                  type="password"
-                  required
-                  minLength={needsAdminSetup ? 8 : 1}
-                  autoComplete={needsAdminSetup ? 'new-password' : 'current-password'}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder={needsAdminSetup ? 'Minimal 8 karakter' : 'Masukkan kata sandi'}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20 min-h-[44px]"
-                />
+                <div className="relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={needsAdminSetup ? 8 : 1}
+                    autoComplete={needsAdminSetup ? 'new-password' : 'current-password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder={needsAdminSetup ? 'Minimal 8 karakter' : 'Masukkan kata sandi'}
+                    className="w-full rounded-xl border border-slate-300 bg-white pl-3.5 pr-11 py-2.5 text-sm text-slate-900 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20 min-h-[44px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? 'Sembunyikan kata sandi' : 'Lihat kata sandi'}
+                    title={showPassword ? 'Sembunyikan kata sandi' : 'Lihat kata sandi'}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
                 {!needsAdminSetup && (
                   <p className="mt-1.5 text-[11px] text-slate-500">
                     Lupa kata sandi? Hubungi Admin untuk mereset kata sandi akun Anda.
@@ -190,7 +202,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                 Ulangi Kata Sandi
               </label>
               <input
-                type="password"
+                type={showPassword ? 'text' : 'password'}
                 required
                 minLength={8}
                 autoComplete="new-password"

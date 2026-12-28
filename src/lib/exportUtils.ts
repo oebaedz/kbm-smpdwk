@@ -95,6 +95,8 @@ export function exportRekapExcel(
     'Persentase Hadir (%)': s.jam_efektif > 0 ? Number(s.persentase_eff.toFixed(1)) : 0,
     'Jam Piket Hadir': s.piket_hadir,
     'Total Jam Piket': s.piket_total,
+    'Ganti Cuti Hadir': s.ganti_hadir,
+    'Total Ganti Cuti': s.ganti_total,
     'Termasuk Piket': includePiket ? 'Ya' : 'Tidak',
     'Ketentuan Libur': autoHadirLibur ? 'Auto-Hadir Libur' : 'Murni KBM Efektif',
   }));
@@ -110,6 +112,7 @@ export function exportRekapExcel(
     Jam: r.jam,
     'Kode Guru': r.guru_kode,
     'Nama Guru': r.guru_nama,
+    'Menggantikan (Cuti)': r.cuti_dari_guru_nama || '-',
     Status: r.status,
     'Guru Pengganti': r.pengganti_guru_nama || '-',
     Tugas: r.tugas || '-',
@@ -150,6 +153,8 @@ export function exportRekapCSV(
       'Persentase (%)',
       'Piket Hadir',
       'Total Piket',
+      'Ganti Hadir',
+      'Total Ganti',
     ],
     ...summaries.map((s) => [
       s.guru_kode,
@@ -163,6 +168,8 @@ export function exportRekapCSV(
       s.jam_efektif > 0 ? s.persentase_eff.toFixed(1) : '0.0',
       s.piket_hadir,
       s.piket_total,
+      s.ganti_hadir,
+      s.ganti_total,
     ]),
     [],
     ['DATA MENTAH'],
@@ -173,6 +180,7 @@ export function exportRekapCSV(
       'Jam',
       'Kode Guru',
       'Nama Guru',
+      'Menggantikan (Cuti)',
       'Status',
       'Guru Pengganti',
       'Tugas',
@@ -185,6 +193,7 @@ export function exportRekapCSV(
       r.jam,
       r.guru_kode,
       r.guru_nama,
+      r.cuti_dari_guru_nama || '-',
       r.status,
       r.pengganti_guru_nama || '-',
       r.tugas || '-',
@@ -440,6 +449,8 @@ export async function exportRekapPDF(
         acc.cuti += s.cuti_eff;
         acc.piketHadir += s.piket_hadir;
         acc.piketTotal += s.piket_total;
+        acc.gantiHadir += s.ganti_hadir;
+        acc.gantiTotal += s.ganti_total;
         return acc;
       },
       {
@@ -451,14 +462,16 @@ export async function exportRekapPDF(
         cuti: 0,
         piketHadir: 0,
         piketTotal: 0,
+        gantiHadir: 0,
+        gantiTotal: 0,
       }
     );
     const totalPct = totals.efektif > 0 ? (totals.hadir / totals.efektif) * 100 : 0;
 
     const totalRowCount = Math.max(1, summaries.length + 2);
     const targetRowH = availH / totalRowCount;
-    let fontSize = 7.8;
-    let cellPadding = 1.55;
+    let fontSize = 7.6;
+    let cellPadding = 1.5;
     if (targetRowH < 3.4) {
       fontSize = 4.6;
       cellPadding = 0.35;
@@ -466,11 +479,11 @@ export async function exportRekapPDF(
       fontSize = 5.5;
       cellPadding = 0.5;
     } else if (targetRowH < 5.3) {
-      fontSize = 6.3;
+      fontSize = 6.2;
       cellPadding = 0.72;
     } else if (targetRowH < 6.4) {
-      fontSize = 7.0;
-      cellPadding = 1.05;
+      fontSize = 6.9;
+      cellPadding = 1.0;
     }
 
     const bodyRows = summaries.map((s, idx) => [
@@ -484,6 +497,7 @@ export async function exportRekapPDF(
       String(s.alpha_eff),
       String(s.cuti_eff),
       `${s.piket_hadir}/${s.piket_total}`,
+      s.ganti_total > 0 ? `${s.ganti_hadir}/${s.ganti_total}` : '—',
       s.jam_efektif > 0 ? formatPersenIndo(s.persentase_eff) : '—',
     ]);
 
@@ -498,6 +512,7 @@ export async function exportRekapPDF(
       String(totals.alpha),
       String(totals.cuti),
       `${totals.piketHadir}/${totals.piketTotal}`,
+      totals.gantiTotal > 0 ? `${totals.gantiHadir}/${totals.gantiTotal}` : '—',
       totals.efektif > 0 ? formatPersenIndo(totalPct) : '—',
     ];
 
@@ -519,6 +534,7 @@ export async function exportRekapPDF(
           'A',
           'C',
           'Piket',
+          'Ganti',
           'Persen',
         ],
       ],
@@ -527,7 +543,7 @@ export async function exportRekapPDF(
       showFoot: 'lastPage',
       styles: {
         fontSize,
-        cellPadding: { top: cellPadding, bottom: cellPadding, left: 1.3, right: 1.3 },
+        cellPadding: { top: cellPadding, bottom: cellPadding, left: 1.15, right: 1.15 },
         lineColor: [226, 232, 240],
         lineWidth: 0.15,
         textColor: [30, 41, 59],
@@ -539,7 +555,7 @@ export async function exportRekapPDF(
         textColor: [255, 255, 255],
         fontStyle: 'bold',
         halign: 'center',
-        cellPadding: { top: Math.max(1.2, cellPadding), bottom: Math.max(1.2, cellPadding), left: 1, right: 1 },
+        cellPadding: { top: Math.max(1.2, cellPadding), bottom: Math.max(1.2, cellPadding), left: 0.9, right: 0.9 },
       },
       footStyles: {
         fillColor: [241, 245, 249],
@@ -552,22 +568,23 @@ export async function exportRekapPDF(
       alternateRowStyles: {
         fillColor: [248, 250, 252],
       },
-      // Total = 8+14+69+16+11+10+10+10+10+14+18 = 190 mm
+      // Total = 8+13+59+15+10+9+9+9+9+14+17+18 = 190 mm
       columnStyles: {
         0: { cellWidth: 8, halign: 'center' },
-        1: { cellWidth: 14, halign: 'center', fontStyle: 'bold' },
-        2: { cellWidth: 69, halign: 'left' },
-        3: { cellWidth: 16, halign: 'right', fontStyle: 'bold' },
-        4: { cellWidth: 11, halign: 'right' },
-        5: { cellWidth: 10, halign: 'right' },
-        6: { cellWidth: 10, halign: 'right' },
-        7: { cellWidth: 10, halign: 'right' },
-        8: { cellWidth: 10, halign: 'right' },
+        1: { cellWidth: 13, halign: 'center', fontStyle: 'bold' },
+        2: { cellWidth: 59, halign: 'left' },
+        3: { cellWidth: 15, halign: 'right', fontStyle: 'bold' },
+        4: { cellWidth: 10, halign: 'right' },
+        5: { cellWidth: 9, halign: 'right' },
+        6: { cellWidth: 9, halign: 'right' },
+        7: { cellWidth: 9, halign: 'right' },
+        8: { cellWidth: 9, halign: 'right' },
         9: { cellWidth: 14, halign: 'center' },
-        10: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
+        10: { cellWidth: 17, halign: 'center' },
+        11: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
       },
       didParseCell: (data) => {
-        if (data.section === 'body' && data.column.index === 10) {
+        if (data.section === 'body' && data.column.index === 11) {
           const s = summaries[data.row.index];
           if (s) {
             const colors = getPersenBadgeColors(
@@ -582,10 +599,10 @@ export async function exportRekapPDF(
         if (data.section === 'foot' && data.column.index === 2) {
           data.cell.styles.halign = 'left';
         }
-        if (data.section === 'foot' && data.column.index === 9) {
+        if (data.section === 'foot' && (data.column.index === 9 || data.column.index === 10)) {
           data.cell.styles.halign = 'center';
         }
-        if (data.section === 'foot' && data.column.index === 10) {
+        if (data.section === 'foot' && data.column.index === 11) {
           const colors = getPersenBadgeColors(totalPct, totals.efektif > 0, persenColors);
           data.cell.styles.halign = 'center';
           data.cell.styles.textColor = colors.textRgb;
@@ -604,7 +621,7 @@ export async function exportRekapPDF(
         startY: y,
         margin: { left: marginX, right: marginX },
         tableWidth: usableW,
-        head: [['Guru', 'Jam Efektif', 'Hadir', 'Izin', 'Sakit', 'Alpha', 'Cuti', 'Piket', 'Persen']],
+        head: [['Guru', 'Efektif', 'Hadir', 'Izin', 'Sakit', 'Alpha', 'Cuti', 'Piket', 'Ganti', 'Persen']],
         body: [
           [
             `${single.guru_kode} — ${single.guru_nama}`,
@@ -615,17 +632,18 @@ export async function exportRekapPDF(
             String(single.alpha_eff),
             String(single.cuti_eff),
             `${single.piket_hadir}/${single.piket_total}`,
+            single.ganti_total > 0 ? `${single.ganti_hadir}/${single.ganti_total}` : '—',
             single.jam_efektif > 0 ? formatPersenIndo(single.persentase_eff) : '—',
           ],
         ],
-        styles: { fontSize: 7.8, cellPadding: 2, halign: 'center', valign: 'middle' },
+        styles: { fontSize: 7.4, cellPadding: 1.8, halign: 'center', valign: 'middle' },
         headStyles: { fillColor: [15, 118, 110], textColor: [255, 255, 255], fontStyle: 'bold' },
         columnStyles: {
-          0: { cellWidth: 68, halign: 'left', fontStyle: 'bold' },
-          8: { fontStyle: 'bold' },
+          0: { cellWidth: 60, halign: 'left', fontStyle: 'bold' },
+          9: { fontStyle: 'bold' },
         },
         didParseCell: (data) => {
-          if (data.section === 'body' && data.column.index === 8) {
+          if (data.section === 'body' && data.column.index === 9) {
             const colors = getPersenBadgeColors(
               single.persentase_eff,
               single.jam_efektif > 0,

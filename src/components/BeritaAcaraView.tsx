@@ -208,6 +208,7 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
         Boolean(prev.is_p2atq_slot) === Boolean(row.is_p2atq_slot) &&
         prev.guru_id === row.guru_id &&
         prev.guru_nama === row.guru_nama &&
+        (prev.cuti_dari_guru_nama || '') === (row.cuti_dari_guru_nama || '') &&
         prev.mapel === row.mapel &&
         prev.status === row.status &&
         (prev.pengganti_guru_nama || '') === (row.pengganti_guru_nama || '') &&
@@ -252,8 +253,11 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
         if (!item.ada_guru) {
           lines.push(`${idx + 1}. Jam ${item.jam} (${item.kelas_nama}) — Tidak ada jadwal guru`);
         } else {
+          const cutiTag = item.cuti_dari_guru_nama
+            ? ` (Menggantikan ${item.cuti_dari_guru_nama} · Cuti)`
+            : '';
           lines.push(
-            `${idx + 1}. Jam ${item.jam} (${item.kelas_nama}) · ${item.mapel} · ${item.guru_nama} [${item.status}]${item.keterangan ? ` · Ket: ${item.keterangan}` : ''} · Tugas: ${item.tugas || '-'} · Pengganti: ${item.pengganti_guru_nama || '-'}`
+            `${idx + 1}. Jam ${item.jam} (${item.kelas_nama}) · ${item.mapel} · ${item.guru_nama}${cutiTag} [${item.status}]${item.keterangan ? ` · Ket: ${item.keterangan}` : ''} · Tugas: ${item.tugas || '-'} · Pengganti: ${item.pengganti_guru_nama || '-'}`
           );
         }
       });
@@ -824,6 +828,11 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                                                 <div className="font-medium text-slate-900 leading-snug break-words">
                                                   {row.guru_nama}
                                                 </div>
+                                                {row.cuti_dari_guru_nama && (
+                                                  <div className="text-[10px] font-medium text-indigo-700 leading-snug">
+                                                    Menggantikan {row.cuti_dari_guru_nama} · Cuti
+                                                  </div>
+                                                )}
                                               </>
                                             )}
                                           </div>
@@ -922,7 +931,14 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                                                 Tidak ada guru
                                               </span>
                                             ) : (
-                                              row.guru_nama
+                                              <div>
+                                                <div>{row.guru_nama}</div>
+                                                {row.cuti_dari_guru_nama && (
+                                                  <div className="text-[10px] font-normal text-indigo-700">
+                                                    Menggantikan {row.cuti_dari_guru_nama} · Cuti
+                                                  </div>
+                                                )}
+                                              </div>
                                             )}
                                           </td>
                                           <td className="py-1.5 px-2">{renderSlotStatusBadge(row)}</td>
@@ -1008,7 +1024,14 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                                       {isEmptySlot ? (
                                         <span className="italic font-normal text-slate-400">Tidak ada guru</span>
                                       ) : (
-                                        row.guru_nama
+                                        <>
+                                          <div>{row.guru_nama}</div>
+                                          {row.cuti_dari_guru_nama && (
+                                            <div className="text-[10px] font-medium text-indigo-700 leading-snug">
+                                              Menggantikan {row.cuti_dari_guru_nama} · Cuti
+                                            </div>
+                                          )}
+                                        </>
                                       )}
                                     </div>
                                   </div>
@@ -1091,7 +1114,14 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                                       {isEmptySlot ? (
                                         <span className="italic text-slate-400">Tidak ada guru</span>
                                       ) : (
-                                        row.guru_nama
+                                        <div>
+                                          <div>{row.guru_nama}</div>
+                                          {row.cuti_dari_guru_nama && (
+                                            <div className="text-[10px] font-normal text-indigo-700">
+                                              Menggantikan {row.cuti_dari_guru_nama} · Cuti
+                                            </div>
+                                          )}
+                                        </div>
                                       )}
                                     </td>
                                     <td className="py-1.5 px-2.5">{renderSlotStatusBadge(row)}</td>
@@ -1271,7 +1301,14 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                                           Tidak ada guru
                                         </span>
                                       ) : (
-                                        row.guru_nama
+                                        <div>
+                                          <div>{row.guru_nama}</div>
+                                          {row.cuti_dari_guru_nama && (
+                                            <div className="text-[10px] font-normal text-indigo-700">
+                                              Menggantikan {row.cuti_dari_guru_nama} · Cuti
+                                            </div>
+                                          )}
+                                        </div>
                                       )}
                                     </td>
                                     <td className="py-1.5 px-1.5 align-top">{renderSlotStatusBadge(row)}</td>
@@ -1355,7 +1392,14 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                                   {isEmptySlot ? (
                                     <span className="italic text-slate-400">Tidak ada guru</span>
                                   ) : (
-                                    row.guru_nama
+                                    <div>
+                                      <div>{row.guru_nama}</div>
+                                      {row.cuti_dari_guru_nama && (
+                                        <div className="text-[10px] font-normal text-indigo-700">
+                                          Menggantikan {row.cuti_dari_guru_nama} · Cuti
+                                        </div>
+                                      )}
+                                    </div>
                                   )}
                                 </td>
                                 <td className="py-1.5 px-2.5">{renderSlotStatusBadge(row)}</td>

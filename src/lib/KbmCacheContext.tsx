@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useMemo, useRef, useStat
 import type { AdminUserRow } from './kbmSupabaseService.ts';
 import type {
   BeritaAcaraResponse,
+  CutiPengalihanRow,
   DailyLoadResponse,
   Guru,
   JadwalRow,
@@ -29,6 +30,7 @@ export interface AdminMasterCachePayload {
   slotP2atqList: SlotP2atqRow[];
   pikets: PiketRow[];
   liburs: LiburRow[];
+  cutiList?: CutiPengalihanRow[];
   users: AdminUserRow[];
   waha: WahaSettings;
 }
@@ -45,6 +47,7 @@ export type MasterTabKey =
   | 'jadwal'
   | 'slot_p2atq'
   | 'piket'
+  | 'cuti'
   | 'libur'
   | 'profil'
   | 'wa'
