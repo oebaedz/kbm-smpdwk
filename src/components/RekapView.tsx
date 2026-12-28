@@ -21,6 +21,7 @@ import {
   renderElementToImage,
   triggerDownloadDataUrl,
 } from '../lib/exportUtils.ts';
+import { renderRekapSummaryChartsDataUrl } from '../lib/rekapChartUtils.ts';
 import { useKbmCache } from '../lib/KbmCacheContext.tsx';
 import {
   fetchPublicGuru,
@@ -594,7 +595,19 @@ export const RekapView: React.FC<RekapViewProps> = ({
       ? `rekap-${singleSummary.guru_kode}`
       : 'rekap-semua-guru';
 
-  const exportDisabled = loading || filteredSummaries.length === 0;
+  const exportSummaries = useMemo(() => {
+    if (mode === 'all' && !includePiket) {
+      return filteredSummaries.filter((s) => s.jam_efektif > 0 || s.ganti_total > 0);
+    }
+    return filteredSummaries;
+  }, [mode, includePiket, filteredSummaries]);
+
+  const showGantiCol = useMemo(
+    () => exportSummaries.some((s) => s.ganti_total > 0),
+    [exportSummaries]
+  );
+
+  const exportDisabled = loading || exportSummaries.length === 0;
 
   const handleToggleSearch = () => {
     setSearchOpen((prev) => {
@@ -611,7 +624,7 @@ export const RekapView: React.FC<RekapViewProps> = ({
     setExportingPdf(true);
     try {
       const res = await exportRekapPDF({
-        summaries: filteredSummaries,
+        summaries: exportSummaries,
         rawRows: filteredRawRows,
         startDate,
         endDate,
@@ -621,6 +634,7 @@ export const RekapView: React.FC<RekapViewProps> = ({
             : 'Rekapitulasi Kehadiran Guru',
         filenamePrefix: prefix,
         mode,
+        periodMode,
         periodLabel: activePeriodRange.label,
         includePiket,
         autoHadirLibur,
@@ -665,7 +679,7 @@ export const RekapView: React.FC<RekapViewProps> = ({
   };
 
   const exportTotals = useMemo(() => {
-    const acc = filteredSummaries.reduce(
+    const acc = exportSummaries.reduce(
       (sum, s) => {
         sum.efektif += s.jam_efektif;
         sum.hadir += s.hadir_eff;
@@ -694,7 +708,31 @@ export const RekapView: React.FC<RekapViewProps> = ({
     );
     const pct = acc.efektif > 0 ? (acc.hadir / acc.efektif) * 100 : 0;
     return { ...acc, pct };
-  }, [filteredSummaries]);
+  }, [exportSummaries]);
+
+  const [summaryChartDataUrl, setSummaryChartDataUrl] = useState<string>('');
+  useEffect(() => {
+    if (mode !== 'all' || exportSummaries.length === 0) {
+      setSummaryChartDataUrl('');
+      return;
+    }
+    try {
+      const url = renderRekapSummaryChartsDataUrl({
+        summaries: exportSummaries,
+        totals: exportTotals,
+        persenColors,
+      });
+      setSummaryChartDataUrl(url);
+    } catch {
+      setSummaryChartDataUrl('');
+    }
+  }, [mode, exportSummaries, exportTotals, persenColors]);
+
+  const cleanMonthHeading = useMemo(
+    () =>
+      (activePeriodRange.label.replace(/^Bulanan\s*·\s*/i, '').trim() || activePeriodRange.label).toUpperCase(),
+    [activePeriodRange.label]
+  );
 
   const sortedTeachersForDropdown = useMemo(() => {
     const rangeKey = `${startDate}|${endDate}`;
@@ -1868,42 +1906,73 @@ export const RekapView: React.FC<RekapViewProps> = ({
             )}
 
           {/* Judul & Periode */}
-          <div className="text-center mb-4">
-            <h2 className="text-base font-bold uppercase tracking-wide text-slate-900">
-              {mode === 'single' && singleSummary
-                ? `Rekapitulasi Kehadiran — ${singleSummary.guru_nama}`
-                : 'Rekapitulasi Kehadiran Guru'}
-            </h2>
-            <p className="text-[11px] text-slate-600 mt-0.5">
-              Periode: {formatShortDateIndo(startDate)} s.d. {formatShortDateIndo(endDate)} (
-              {activePeriodRange.label}) ·{' '}
-              {includePiket ? 'Termasuk Jam Piket' : 'Tanpa Jam Piket'} ·{' '}
-              {autoHadirLibur ? 'Libur Dihitung Hadir' : 'Murni KBM Efektif'}
-            </p>
+          <div className="text-center mb-3.5">
+            {mode === 'all' && periodMode === 'bulanan' ? (
+              <>
+                <div className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                  Rekapitulasi Kehadiran Guru
+                </div>
+                <h2 className="text-2xl font-extrabold uppercase tracking-wide text-slate-900 leading-tight mt-0.5">
+                  BULAN {cleanMonthHeading}
+                </h2>
+                <p className="text-[11px] text-slate-600 mt-0.5">
+                  Periode: {formatShortDateIndo(startDate)} s.d. {formatShortDateIndo(endDate)}
+                </p>
+              </>
+            ) : (
+              <>
+                <h2 className="text-base font-bold uppercase tracking-wide text-slate-900">
+                  {mode === 'single' && singleSummary
+                    ? `Rekapitulasi Kehadiran — ${singleSummary.guru_nama}`
+                    : 'Rekapitulasi Kehadiran Guru'}
+                </h2>
+                {periodMode === 'bulanan' && (
+                  <div className="text-xl font-extrabold uppercase tracking-wide text-slate-900 leading-tight mt-0.5">
+                    BULAN {cleanMonthHeading}
+                  </div>
+                )}
+                <p className="text-[11px] text-slate-600 mt-0.5">
+                  Periode: {formatShortDateIndo(startDate)} s.d. {formatShortDateIndo(endDate)}
+                  {periodMode !== 'bulanan' && activePeriodRange.label
+                    ? ` (${activePeriodRange.label})`
+                    : ''}
+                </p>
+              </>
+            )}
           </div>
 
-          {/* Tabel Rekap (12 kolom) */}
-          <table className="w-full text-left border-collapse text-[11px] border border-slate-300">
+          {/* Ringkasan Visual 3 Panel (Pie | Bar | Overall) */}
+          {mode === 'all' && summaryChartDataUrl && (
+            <img
+              src={summaryChartDataUrl}
+              alt="Ringkasan Kehadiran Guru"
+              className="w-full mb-3.5 block"
+            />
+          )}
+
+          {/* Tabel Rekap */}
+          <table className="w-full border-collapse text-[11px] border border-slate-300">
             <thead>
               <tr className="bg-teal-800 text-white font-semibold">
-                <th className="py-2 px-2 text-center border border-teal-700 w-9">No</th>
-                <th className="py-2 px-2 text-center border border-teal-700 w-16">Kode</th>
-                <th className="py-2 px-2.5 border border-teal-700">Nama Guru</th>
-                <th className="py-2 px-2 text-right border border-teal-700 w-16">
-                  {includePiket ? 'Efektif*' : 'Efektif'}
+                <th className="py-2 px-2 text-center border border-teal-700 w-10">No</th>
+                <th className="py-2 px-2.5 text-center border border-teal-700">Nama Guru</th>
+                <th className="py-2 px-2 text-center border border-teal-700 w-24">
+                  {includePiket ? 'Jam Efektif*' : 'Jam Efektif'}
                 </th>
-                <th className="py-2 px-1.5 text-right border border-teal-700 w-10">H</th>
-                <th className="py-2 px-1.5 text-right border border-teal-700 w-10">I</th>
-                <th className="py-2 px-1.5 text-right border border-teal-700 w-10">S</th>
-                <th className="py-2 px-1.5 text-right border border-teal-700 w-10">A</th>
-                <th className="py-2 px-1.5 text-right border border-teal-700 w-10">C</th>
+                <th className="py-2 px-1.5 text-center border border-teal-700 w-11">H</th>
+                <th className="py-2 px-1.5 text-center border border-teal-700 w-11">I</th>
+                <th className="py-2 px-1.5 text-center border border-teal-700 w-11">S</th>
+                <th className="py-2 px-1.5 text-center border border-teal-700 w-11">A</th>
+                <th className="py-2 px-1.5 text-center border border-teal-700 w-11">C</th>
                 <th className="py-2 px-2 text-center border border-teal-700 w-16">Piket</th>
-                <th className="py-2 px-2 text-center border border-teal-700 w-16">Ganti</th>
-                <th className="py-2 px-2 text-center border border-teal-700 w-20">Persen</th>
+                {showGantiCol && (
+                  <th className="py-2 px-2 text-center border border-teal-700 w-16">Ganti</th>
+                )}
+                <th className="py-2 px-2 text-center border border-teal-700 w-24">Persentase</th>
               </tr>
             </thead>
             <tbody>
-              {filteredSummaries.map((s, idx) => {
+              {exportSummaries.map((s, idx) => {
                 const pc = getPersenBadgeColors(s.persentase_eff, s.jam_efektif > 0, persenColors);
                 return (
                   <tr
@@ -1913,36 +1982,35 @@ export const RekapView: React.FC<RekapViewProps> = ({
                     <td className="py-1.5 px-2 text-center border border-slate-200 font-mono tabular-nums text-slate-500">
                       {idx + 1}
                     </td>
-                    <td className="py-1.5 px-2 text-center border border-slate-200 font-mono font-semibold text-slate-700">
-                      {s.guru_kode}
-                    </td>
-                    <td className="py-1.5 px-2.5 border border-slate-200 font-medium text-slate-900">
+                    <td className="py-1.5 px-2.5 text-left border border-slate-200 font-medium text-slate-900">
                       {s.guru_nama}
                     </td>
-                    <td className="py-1.5 px-2 text-right border border-slate-200 font-mono tabular-nums font-semibold text-teal-800">
+                    <td className="py-1.5 px-2 text-center border border-slate-200 font-mono tabular-nums font-semibold text-teal-800">
                       {s.jam_efektif}
                     </td>
-                    <td className="py-1.5 px-1.5 text-right border border-slate-200 font-mono tabular-nums text-emerald-700">
+                    <td className="py-1.5 px-1.5 text-center border border-slate-200 font-mono tabular-nums text-emerald-700">
                       {s.hadir_eff}
                     </td>
-                    <td className="py-1.5 px-1.5 text-right border border-slate-200 font-mono tabular-nums text-sky-700">
+                    <td className="py-1.5 px-1.5 text-center border border-slate-200 font-mono tabular-nums text-sky-700">
                       {s.izin_eff}
                     </td>
-                    <td className="py-1.5 px-1.5 text-right border border-slate-200 font-mono tabular-nums text-amber-700">
+                    <td className="py-1.5 px-1.5 text-center border border-slate-200 font-mono tabular-nums text-amber-700">
                       {s.sakit_eff}
                     </td>
-                    <td className="py-1.5 px-1.5 text-right border border-slate-200 font-mono tabular-nums text-rose-700">
+                    <td className="py-1.5 px-1.5 text-center border border-slate-200 font-mono tabular-nums text-rose-700">
                       {s.alpha_eff}
                     </td>
-                    <td className="py-1.5 px-1.5 text-right border border-slate-200 font-mono tabular-nums text-indigo-700">
+                    <td className="py-1.5 px-1.5 text-center border border-slate-200 font-mono tabular-nums text-indigo-700">
                       {s.cuti_eff}
                     </td>
                     <td className="py-1.5 px-2 text-center border border-slate-200 font-mono tabular-nums text-slate-600">
                       {s.piket_hadir}/{s.piket_total}
                     </td>
-                    <td className="py-1.5 px-2 text-center border border-slate-200 font-mono tabular-nums text-indigo-700">
-                      {s.ganti_total > 0 ? `${s.ganti_hadir}/${s.ganti_total}` : '—'}
-                    </td>
+                    {showGantiCol && (
+                      <td className="py-1.5 px-2 text-center border border-slate-200 font-mono tabular-nums text-indigo-700">
+                        {s.ganti_total > 0 ? `${s.ganti_hadir}/${s.ganti_total}` : '—'}
+                      </td>
+                    )}
                     <td
                       className="py-1.5 px-2 text-center border border-slate-200 font-mono font-bold tabular-nums"
                       style={{ color: pc.textHex, backgroundColor: pc.bgHex }}
@@ -1962,33 +2030,35 @@ export const RekapView: React.FC<RekapViewProps> = ({
                 );
                 return (
                   <tr className="bg-slate-100 font-bold text-slate-900">
-                    <td colSpan={3} className="py-2 px-2.5 border border-slate-300 text-left">
+                    <td colSpan={2} className="py-2 px-2.5 border border-slate-300 text-center">
                       TOTAL / RATA-RATA
                     </td>
-                    <td className="py-2 px-2 text-right border border-slate-300 font-mono tabular-nums text-teal-900">
+                    <td className="py-2 px-2 text-center border border-slate-300 font-mono tabular-nums text-teal-900">
                       {exportTotals.efektif}
                     </td>
-                    <td className="py-2 px-1.5 text-right border border-slate-300 font-mono tabular-nums">
+                    <td className="py-2 px-1.5 text-center border border-slate-300 font-mono tabular-nums">
                       {exportTotals.hadir}
                     </td>
-                    <td className="py-2 px-1.5 text-right border border-slate-300 font-mono tabular-nums">
+                    <td className="py-2 px-1.5 text-center border border-slate-300 font-mono tabular-nums">
                       {exportTotals.izin}
                     </td>
-                    <td className="py-2 px-1.5 text-right border border-slate-300 font-mono tabular-nums">
+                    <td className="py-2 px-1.5 text-center border border-slate-300 font-mono tabular-nums">
                       {exportTotals.sakit}
                     </td>
-                    <td className="py-2 px-1.5 text-right border border-slate-300 font-mono tabular-nums">
+                    <td className="py-2 px-1.5 text-center border border-slate-300 font-mono tabular-nums">
                       {exportTotals.alpha}
                     </td>
-                    <td className="py-2 px-1.5 text-right border border-slate-300 font-mono tabular-nums">
+                    <td className="py-2 px-1.5 text-center border border-slate-300 font-mono tabular-nums">
                       {exportTotals.cuti}
                     </td>
                     <td className="py-2 px-2 text-center border border-slate-300 font-mono tabular-nums">
                       {exportTotals.piketHadir}/{exportTotals.piketTotal}
                     </td>
-                    <td className="py-2 px-2 text-center border border-slate-300 font-mono tabular-nums text-indigo-800">
-                      {exportTotals.gantiTotal > 0 ? `${exportTotals.gantiHadir}/${exportTotals.gantiTotal}` : '—'}
-                    </td>
+                    {showGantiCol && (
+                      <td className="py-2 px-2 text-center border border-slate-300 font-mono tabular-nums text-indigo-800">
+                        {exportTotals.gantiTotal > 0 ? `${exportTotals.gantiHadir}/${exportTotals.gantiTotal}` : '—'}
+                      </td>
+                    )}
                     <td
                       className="py-2 px-2 text-center border border-slate-300 font-mono font-bold tabular-nums"
                       style={{ color: tpc.textHex, backgroundColor: tpc.bgHex }}
@@ -2008,7 +2078,7 @@ export const RekapView: React.FC<RekapViewProps> = ({
               <div className="flex items-center gap-3">
                 {[
                   { label: '100%', hex: persenColors.perfect },
-                  { label: '90% – <100%', hex: persenColors.good },
+                  { label: '< 100%', hex: persenColors.good },
                   { label: '< 90%', hex: persenColors.warn },
                   { label: '< 80%', hex: persenColors.danger },
                 ].map((item) => (
@@ -2028,29 +2098,26 @@ export const RekapView: React.FC<RekapViewProps> = ({
               </div>
               <div className="text-slate-500">
                 {includePiket
-                  ? '*Efektif & Persen mencakup jam mengajar + jam piket.'
-                  : 'Efektif & Persen hanya menghitung jam mengajar (tanpa piket).'}
+                  ? '*Jam Efektif & Persentase mencakup jam mengajar + jam piket.'
+                  : 'Jam Efektif & Persentase hanya menghitung jam mengajar (tanpa piket).'}
               </div>
-              {activeApproval?.status === 'disahkan' && (
-                <div className="pt-1 font-mono text-[10px] text-teal-800">
-                  Kode Verifikasi: {activeApproval.code}
-                </div>
-              )}
             </div>
 
             <div className="w-60 text-center text-[11px] text-slate-800 shrink-0">
-              <div>{formatTanggalTanpaHariIndo(todayDate)}</div>
-              <div className="mt-0.5">Mengetahui,</div>
-              <div>Kepala Sekolah,</div>
+              <div>
+                {schoolProfile?.kota?.trim() ? `${schoolProfile.kota.trim()}, ` : ''}
+                {formatTanggalTanpaHariIndo(todayDate)}
+              </div>
+              <div className="mt-0.5">Kepala Sekolah,</div>
               {activeApproval?.status === 'disahkan' ? (
                 <div className="my-2 flex flex-col items-center">
                   <img
                     src={activeApproval.qrDataUrl}
-                    alt={`QR Verifikasi ${activeApproval.code}`}
+                    alt="QR Verifikasi Dokumen"
                     className="h-20 w-20 border border-slate-200 bg-white p-0.5"
                   />
-                  <span className="mt-0.5 text-[9px] font-mono text-slate-500">
-                    Scan verifikasi · {activeApproval.code}
+                  <span className="mt-0.5 text-[9px] text-teal-800">
+                    Scan untuk verifikasi
                   </span>
                 </div>
               ) : (

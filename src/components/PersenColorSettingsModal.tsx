@@ -29,7 +29,7 @@ const COLOR_TIERS: Array<{
   },
   {
     key: 'good',
-    label: '90% – <100%',
+    label: '< 100%',
     desc: 'Baik (di bawah 100%, minimal 90%)',
     samplePct: 94.5,
   },

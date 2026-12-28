@@ -1,8 +1,9 @@
 import { toJpeg, toPng } from 'html-to-image';
 import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
+import autoTable, { type Styles } from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
-import type { RekapRawRow, SchoolProfile } from '../types/kbm.ts';
+import type { RekapPeriodMode, RekapRawRow, SchoolProfile } from '../types/kbm.ts';
+import { renderRekapSummaryChartsDataUrl } from './rekapChartUtils.ts';
 import {
   DEFAULT_PERSEN_COLORS,
   formatShortDateIndo,
@@ -275,6 +276,7 @@ export interface ExportRekapPdfOptions {
   title: string;
   filenamePrefix: string;
   mode: 'all' | 'single';
+  periodMode?: RekapPeriodMode;
   periodLabel: string;
   includePiket: boolean;
   autoHadirLibur?: boolean;
@@ -295,6 +297,7 @@ export async function exportRekapPDF(
     title,
     filenamePrefix,
     mode,
+    periodMode,
     periodLabel,
     includePiket,
     autoHadirLibur = true,
@@ -303,6 +306,12 @@ export async function exportRekapPDF(
     printDate,
     qrSignature,
   } = options;
+
+  const exportRows =
+    mode === 'all' && !includePiket
+      ? summaries.filter((s) => s.jam_efektif > 0 || s.ganti_total > 0)
+      : summaries;
+  const showGantiCol = exportRows.some((s) => s.ganti_total > 0);
 
   // Selalu 1 halaman A4 Portrait (210 x 297 mm)
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -411,100 +420,164 @@ export async function exportRekapPDF(
   // ========================
   // JUDUL & META PERIODE
   // ========================
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10.5);
-  doc.setTextColor(15, 23, 42);
-  doc.text(title.toUpperCase(), pageW / 2, y, { align: 'center' });
-  y += 4.3;
+  const cleanMonthLabel = periodLabel.replace(/^Bulanan\s*·\s*/i, '').trim() || periodLabel;
+  if (mode === 'all' && periodMode === 'bulanan') {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.2);
+    doc.setTextColor(71, 85, 105);
+    doc.text('REKAPITULASI KEHADIRAN GURU', pageW / 2, y, { align: 'center' });
+    y += 5.4;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(14.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`BULAN ${cleanMonthLabel.toUpperCase()}`, pageW / 2, y, { align: 'center' });
+    y += 4.3;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.2);
+    doc.setTextColor(71, 85, 105);
+    doc.text(`Periode: ${formatShortDateIndo(startDate)} s.d. ${formatShortDateIndo(endDate)}`, pageW / 2, y, {
+      align: 'center',
+    });
+    y += 4.0;
+  } else {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.8);
+    doc.setTextColor(15, 23, 42);
+    doc.text(title.toUpperCase(), pageW / 2, y, { align: 'center' });
+    y += 4.3;
 
-  const subtitleParts = [
-    `Periode: ${formatShortDateIndo(startDate)} s.d. ${formatShortDateIndo(endDate)}`,
-    periodLabel ? `(${periodLabel})` : '',
-    includePiket ? '· Termasuk Jam Piket' : '· Tanpa Jam Piket',
-    autoHadirLibur ? '· Libur Dihitung Hadir' : '· Murni KBM Efektif',
-  ].filter(Boolean);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.4);
-  doc.setTextColor(71, 85, 105);
-  doc.text(subtitleParts.join(' '), pageW / 2, y, { align: 'center' });
-  y += 4.2;
+    if (periodMode === 'bulanan') {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(12);
+      doc.setTextColor(15, 23, 42);
+      doc.text(`BULAN ${cleanMonthLabel.toUpperCase()}`, pageW / 2, y, { align: 'center' });
+      y += 4.1;
+    }
+
+    const subtitleParts = [
+      `Periode: ${formatShortDateIndo(startDate)} s.d. ${formatShortDateIndo(endDate)}`,
+      periodMode !== 'bulanan' && periodLabel ? `(${periodLabel})` : '',
+    ].filter(Boolean);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.3);
+    doc.setTextColor(71, 85, 105);
+    doc.text(subtitleParts.join(' '), pageW / 2, y, { align: 'center' });
+    y += 4.2;
+  }
 
   // ========================
-  // TABEL (11 KOLOM, AUTO-SCALE 1 HALAMAN PORTRAIT)
+  // GRAFIK RINGKASAN 3 PANEL (MODE ALL)
   // ========================
-  const signatureReserve = qrSignature ? 44 : 40;
+  const totals = exportRows.reduce(
+    (acc, s) => {
+      acc.efektif += s.jam_efektif;
+      acc.hadir += s.hadir_eff;
+      acc.izin += s.izin_eff;
+      acc.sakit += s.sakit_eff;
+      acc.alpha += s.alpha_eff;
+      acc.cuti += s.cuti_eff;
+      acc.piketHadir += s.piket_hadir;
+      acc.piketTotal += s.piket_total;
+      acc.gantiHadir += s.ganti_hadir;
+      acc.gantiTotal += s.ganti_total;
+      return acc;
+    },
+    {
+      efektif: 0,
+      hadir: 0,
+      izin: 0,
+      sakit: 0,
+      alpha: 0,
+      cuti: 0,
+      piketHadir: 0,
+      piketTotal: 0,
+      gantiHadir: 0,
+      gantiTotal: 0,
+    }
+  );
+  const totalPct = totals.efektif > 0 ? (totals.hadir / totals.efektif) * 100 : 0;
+
+  if (mode === 'all') {
+    const chartDataUrl = renderRekapSummaryChartsDataUrl({
+      summaries: exportRows,
+      totals,
+      persenColors,
+    });
+    if (chartDataUrl) {
+      const chartH = (usableW * 240) / 1140; // 40 mm rasio tepat
+      try {
+        doc.addImage(chartDataUrl, 'PNG', marginX, y, usableW, chartH, undefined, 'FAST');
+        y += chartH + 4;
+      } catch {
+        // Lanjutkan tanpa grafik bila canvas gagal dirender
+      }
+    }
+  }
+
+  // ========================
+  // TABEL (AUTO-SCALE 1 HALAMAN PORTRAIT)
+  // ========================
+  const signatureReserve = qrSignature ? 41 : 36;
   const bottomMargin = 8;
   const availH = pageH - y - signatureReserve - bottomMargin;
   let finalTableY = y;
   let rawOmitted = false;
 
   if (mode === 'all') {
-    const totals = summaries.reduce(
-      (acc, s) => {
-        acc.efektif += s.jam_efektif;
-        acc.hadir += s.hadir_eff;
-        acc.izin += s.izin_eff;
-        acc.sakit += s.sakit_eff;
-        acc.alpha += s.alpha_eff;
-        acc.cuti += s.cuti_eff;
-        acc.piketHadir += s.piket_hadir;
-        acc.piketTotal += s.piket_total;
-        acc.gantiHadir += s.ganti_hadir;
-        acc.gantiTotal += s.ganti_total;
-        return acc;
-      },
-      {
-        efektif: 0,
-        hadir: 0,
-        izin: 0,
-        sakit: 0,
-        alpha: 0,
-        cuti: 0,
-        piketHadir: 0,
-        piketTotal: 0,
-        gantiHadir: 0,
-        gantiTotal: 0,
-      }
-    );
-    const totalPct = totals.efektif > 0 ? (totals.hadir / totals.efektif) * 100 : 0;
-
-    const totalRowCount = Math.max(1, summaries.length + 2);
+    const totalRowCount = Math.max(1, exportRows.length + 2);
     const targetRowH = availH / totalRowCount;
     let fontSize = 7.6;
-    let cellPadding = 1.5;
+    let cellPadding = 1.45;
     if (targetRowH < 3.4) {
       fontSize = 4.6;
       cellPadding = 0.35;
     } else if (targetRowH < 4.3) {
-      fontSize = 5.5;
-      cellPadding = 0.5;
-    } else if (targetRowH < 5.3) {
-      fontSize = 6.2;
-      cellPadding = 0.72;
-    } else if (targetRowH < 6.4) {
-      fontSize = 6.9;
-      cellPadding = 1.0;
+      fontSize = 5.4;
+      cellPadding = 0.48;
+    } else if (targetRowH < 5.2) {
+      fontSize = 6.1;
+      cellPadding = 0.68;
+    } else if (targetRowH < 6.2) {
+      fontSize = 6.8;
+      cellPadding = 0.95;
     }
 
-    const bodyRows = summaries.map((s, idx) => [
-      String(idx + 1),
-      s.guru_kode,
-      s.guru_nama,
-      String(s.jam_efektif),
-      String(s.hadir_eff),
-      String(s.izin_eff),
-      String(s.sakit_eff),
-      String(s.alpha_eff),
-      String(s.cuti_eff),
-      `${s.piket_hadir}/${s.piket_total}`,
-      s.ganti_total > 0 ? `${s.ganti_hadir}/${s.ganti_total}` : '—',
-      s.jam_efektif > 0 ? formatPersenIndo(s.persentase_eff) : '—',
-    ]);
+    const headCols = [
+      'No',
+      'Nama Guru',
+      includePiket ? 'Jam Efektif*' : 'Jam Efektif',
+      'H',
+      'I',
+      'S',
+      'A',
+      'C',
+      'Piket',
+      ...(showGantiCol ? ['Ganti'] : []),
+      'Persentase',
+    ];
+    const pctColIdx = showGantiCol ? 10 : 9;
 
-    const footRow = [
-      '',
-      '',
-      'TOTAL / RATA-RATA',
+    const bodyRows = exportRows.map((s, idx) => {
+      const row = [
+        String(idx + 1),
+        s.guru_nama,
+        String(s.jam_efektif),
+        String(s.hadir_eff),
+        String(s.izin_eff),
+        String(s.sakit_eff),
+        String(s.alpha_eff),
+        String(s.cuti_eff),
+        `${s.piket_hadir}/${s.piket_total}`,
+      ];
+      if (showGantiCol) {
+        row.push(s.ganti_total > 0 ? `${s.ganti_hadir}/${s.ganti_total}` : '—');
+      }
+      row.push(s.jam_efektif > 0 ? formatPersenIndo(s.persentase_eff) : '—');
+      return row;
+    });
+
+    const footRow: Array<string | { content: string; colSpan?: number; styles?: { halign?: 'left' | 'center' | 'right' } }> = [
+      { content: 'TOTAL / RATA-RATA', colSpan: 2, styles: { halign: 'center' } },
       String(totals.efektif),
       String(totals.hadir),
       String(totals.izin),
@@ -512,9 +585,39 @@ export async function exportRekapPDF(
       String(totals.alpha),
       String(totals.cuti),
       `${totals.piketHadir}/${totals.piketTotal}`,
-      totals.gantiTotal > 0 ? `${totals.gantiHadir}/${totals.gantiTotal}` : '—',
-      totals.efektif > 0 ? formatPersenIndo(totalPct) : '—',
     ];
+    if (showGantiCol) {
+      footRow.push(totals.gantiTotal > 0 ? `${totals.gantiHadir}/${totals.gantiTotal}` : '—');
+    }
+    footRow.push(totals.efektif > 0 ? formatPersenIndo(totalPct) : '—');
+
+    // Total lebar kolom tepat = 190 mm
+    const columnStyles: { [key: string]: Partial<Styles> } = showGantiCol
+      ? {
+          0: { cellWidth: 9, halign: 'center' },
+          1: { cellWidth: 64, halign: 'left' },
+          2: { cellWidth: 20, halign: 'center', fontStyle: 'bold' },
+          3: { cellWidth: 10, halign: 'center' },
+          4: { cellWidth: 10, halign: 'center' },
+          5: { cellWidth: 10, halign: 'center' },
+          6: { cellWidth: 10, halign: 'center' },
+          7: { cellWidth: 10, halign: 'center' },
+          8: { cellWidth: 14, halign: 'center' },
+          9: { cellWidth: 15, halign: 'center' },
+          10: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
+        }
+      : {
+          0: { cellWidth: 9, halign: 'center' },
+          1: { cellWidth: 77, halign: 'left' },
+          2: { cellWidth: 20, halign: 'center', fontStyle: 'bold' },
+          3: { cellWidth: 11, halign: 'center' },
+          4: { cellWidth: 10, halign: 'center' },
+          5: { cellWidth: 10, halign: 'center' },
+          6: { cellWidth: 10, halign: 'center' },
+          7: { cellWidth: 10, halign: 'center' },
+          8: { cellWidth: 15, halign: 'center' },
+          9: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
+        };
 
     autoTable(doc, {
       startY: y,
@@ -522,22 +625,7 @@ export async function exportRekapPDF(
       tableWidth: usableW,
       pageBreak: 'avoid',
       rowPageBreak: 'avoid',
-      head: [
-        [
-          'No',
-          'Kode',
-          'Nama Guru',
-          includePiket ? 'Efektif*' : 'Efektif',
-          'H',
-          'I',
-          'S',
-          'A',
-          'C',
-          'Piket',
-          'Ganti',
-          'Persen',
-        ],
-      ],
+      head: [headCols],
       body: bodyRows,
       foot: [footRow],
       showFoot: 'lastPage',
@@ -549,6 +637,7 @@ export async function exportRekapPDF(
         textColor: [30, 41, 59],
         overflow: 'ellipsize',
         valign: 'middle',
+        halign: 'center',
       },
       headStyles: {
         fillColor: [15, 118, 110],
@@ -561,31 +650,20 @@ export async function exportRekapPDF(
         fillColor: [241, 245, 249],
         textColor: [15, 23, 42],
         fontStyle: 'bold',
-        halign: 'right',
+        halign: 'center',
         lineColor: [203, 213, 225],
         lineWidth: 0.2,
       },
       alternateRowStyles: {
         fillColor: [248, 250, 252],
       },
-      // Total = 8+13+59+15+10+9+9+9+9+14+17+18 = 190 mm
-      columnStyles: {
-        0: { cellWidth: 8, halign: 'center' },
-        1: { cellWidth: 13, halign: 'center', fontStyle: 'bold' },
-        2: { cellWidth: 59, halign: 'left' },
-        3: { cellWidth: 15, halign: 'right', fontStyle: 'bold' },
-        4: { cellWidth: 10, halign: 'right' },
-        5: { cellWidth: 9, halign: 'right' },
-        6: { cellWidth: 9, halign: 'right' },
-        7: { cellWidth: 9, halign: 'right' },
-        8: { cellWidth: 9, halign: 'right' },
-        9: { cellWidth: 14, halign: 'center' },
-        10: { cellWidth: 17, halign: 'center' },
-        11: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
-      },
+      columnStyles,
       didParseCell: (data) => {
-        if (data.section === 'body' && data.column.index === 11) {
-          const s = summaries[data.row.index];
+        if (data.section === 'head') {
+          data.cell.styles.halign = 'center';
+        }
+        if (data.section === 'body' && data.column.index === pctColIdx) {
+          const s = exportRows[data.row.index];
           if (s) {
             const colors = getPersenBadgeColors(
               s.persentase_eff,
@@ -596,13 +674,7 @@ export async function exportRekapPDF(
             data.cell.styles.fillColor = colors.bgRgb;
           }
         }
-        if (data.section === 'foot' && data.column.index === 2) {
-          data.cell.styles.halign = 'left';
-        }
-        if (data.section === 'foot' && (data.column.index === 9 || data.column.index === 10)) {
-          data.cell.styles.halign = 'center';
-        }
-        if (data.section === 'foot' && data.column.index === 11) {
+        if (data.section === 'foot' && data.column.index === pctColIdx) {
           const colors = getPersenBadgeColors(totalPct, totals.efektif > 0, persenColors);
           data.cell.styles.halign = 'center';
           data.cell.styles.textColor = colors.textRgb;
@@ -615,35 +687,74 @@ export async function exportRekapPDF(
       (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? y + 40;
     rawOmitted = rawRows.length > 0;
   } else {
-    const single = summaries[0];
+    const single = exportRows[0];
     if (single) {
+      const singleShowGanti = single.ganti_total > 0;
+      const singlePctIdx = singleShowGanti ? 9 : 8;
+      const singleHead = [
+        'Nama Guru',
+        includePiket ? 'Jam Efektif*' : 'Jam Efektif',
+        'Hadir',
+        'Izin',
+        'Sakit',
+        'Alpha',
+        'Cuti',
+        'Piket',
+        ...(singleShowGanti ? ['Ganti'] : []),
+        'Persentase',
+      ];
+      const singleBody = [
+        single.guru_nama,
+        String(single.jam_efektif),
+        String(single.hadir_eff),
+        String(single.izin_eff),
+        String(single.sakit_eff),
+        String(single.alpha_eff),
+        String(single.cuti_eff),
+        `${single.piket_hadir}/${single.piket_total}`,
+        ...(singleShowGanti
+          ? [single.ganti_total > 0 ? `${single.ganti_hadir}/${single.ganti_total}` : '—']
+          : []),
+        single.jam_efektif > 0 ? formatPersenIndo(single.persentase_eff) : '—',
+      ];
+
       autoTable(doc, {
         startY: y,
         margin: { left: marginX, right: marginX },
         tableWidth: usableW,
-        head: [['Guru', 'Efektif', 'Hadir', 'Izin', 'Sakit', 'Alpha', 'Cuti', 'Piket', 'Ganti', 'Persen']],
-        body: [
-          [
-            `${single.guru_kode} — ${single.guru_nama}`,
-            String(single.jam_efektif),
-            String(single.hadir_eff),
-            String(single.izin_eff),
-            String(single.sakit_eff),
-            String(single.alpha_eff),
-            String(single.cuti_eff),
-            `${single.piket_hadir}/${single.piket_total}`,
-            single.ganti_total > 0 ? `${single.ganti_hadir}/${single.ganti_total}` : '—',
-            single.jam_efektif > 0 ? formatPersenIndo(single.persentase_eff) : '—',
-          ],
-        ],
+        head: [singleHead],
+        body: [singleBody],
         styles: { fontSize: 7.4, cellPadding: 1.8, halign: 'center', valign: 'middle' },
-        headStyles: { fillColor: [15, 118, 110], textColor: [255, 255, 255], fontStyle: 'bold' },
-        columnStyles: {
-          0: { cellWidth: 60, halign: 'left', fontStyle: 'bold' },
-          9: { fontStyle: 'bold' },
-        },
+        headStyles: { fillColor: [15, 118, 110], textColor: [255, 255, 255], fontStyle: 'bold', halign: 'center' },
+        columnStyles: singleShowGanti
+          ? {
+              0: { cellWidth: 55, halign: 'left', fontStyle: 'bold' },
+              1: { cellWidth: 19 },
+              2: { cellWidth: 13 },
+              3: { cellWidth: 12 },
+              4: { cellWidth: 12 },
+              5: { cellWidth: 12 },
+              6: { cellWidth: 12 },
+              7: { cellWidth: 16 },
+              8: { cellWidth: 17 },
+              9: { cellWidth: 22, fontStyle: 'bold' },
+            }
+          : {
+              0: { cellWidth: 64, halign: 'left', fontStyle: 'bold' },
+              1: { cellWidth: 20 },
+              2: { cellWidth: 14 },
+              3: { cellWidth: 13 },
+              4: { cellWidth: 13 },
+              5: { cellWidth: 13 },
+              6: { cellWidth: 13 },
+              7: { cellWidth: 18 },
+              8: { cellWidth: 22, fontStyle: 'bold' },
+            },
         didParseCell: (data) => {
-          if (data.section === 'body' && data.column.index === 9) {
+          if (data.section === 'head') {
+            data.cell.styles.halign = 'center';
+          }
+          if (data.section === 'body' && data.column.index === singlePctIdx) {
             const colors = getPersenBadgeColors(
               single.persentase_eff,
               single.jam_efektif > 0,
@@ -712,7 +823,7 @@ export async function exportRekapPDF(
   // ========================
   // LEGENDA WARNA (KIRI) & TTD KEPALA SEKOLAH / QR (KANAN)
   // ========================
-  const sigTopY = Math.min(pageH - signatureReserve - 4, Math.max(finalTableY + 7, pageH - (qrSignature ? 50 : 47)));
+  const sigTopY = Math.min(pageH - signatureReserve - 4, Math.max(finalTableY + 6, pageH - (qrSignature ? 46 : 42)));
 
   let legY = sigTopY + 3;
   doc.setFont('helvetica', 'bold');
@@ -723,7 +834,7 @@ export async function exportRekapPDF(
 
   const legendItems: Array<{ label: string; hex: string }> = [
     { label: '100%', hex: persenColors.perfect },
-    { label: '90% – <100%', hex: persenColors.good },
+    { label: '< 100%', hex: persenColors.good },
     { label: '< 90%', hex: persenColors.warn },
     { label: '< 80%', hex: persenColors.danger },
   ];
@@ -737,7 +848,7 @@ export async function exportRekapPDF(
     doc.roundedRect(legX, legY - 2.1, 2.8, 2.8, 0.4, 0.4, 'F');
     doc.setTextColor(51, 65, 85);
     doc.text(item.label, legX + 3.8, legY + 0.1);
-    legX += item.label.length > 6 ? 25 : 16;
+    legX += 17;
   }
 
   legY += 5.2;
@@ -751,20 +862,11 @@ export async function exportRekapPDF(
   legY += 3.2;
   doc.text(
     includePiket
-      ? '*Jam Efektif & Persen mencakup jam mengajar + jam piket.'
-      : 'Jam Efektif & Persen hanya menghitung jam mengajar (tanpa piket).',
+      ? '*Jam Efektif & Persentase mencakup jam mengajar + jam piket.'
+      : 'Jam Efektif & Persentase hanya menghitung jam mengajar (tanpa piket).',
     marginX,
     legY
   );
-  if (qrSignature) {
-    legY += 3.4;
-    doc.setTextColor(15, 118, 110);
-    doc.text(
-      `Kode Pengesahan: ${qrSignature.code} (scan QR untuk verifikasi keaslian).`,
-      marginX,
-      legY
-    );
-  }
   legY += 3.2;
   doc.setTextColor(100, 116, 139);
   doc.text(
@@ -776,18 +878,18 @@ export async function exportRekapPDF(
   // Blok Kanan: TTD Kepala Sekolah (dengan QR bila sudah disahkan)
   const sigCenterX = pageW - marginX - 33;
   let rightY = sigTopY + 3;
+  const kotaTtd = schoolProfile?.kota?.trim() || '';
+  const tanggalTtd = formatTanggalTanpaHariIndo(printDate || endDate);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.6);
   doc.setTextColor(30, 41, 59);
-  doc.text(formatTanggalTanpaHariIndo(printDate || endDate), sigCenterX, rightY, {
+  doc.text(kotaTtd ? `${kotaTtd}, ${tanggalTtd}` : tanggalTtd, sigCenterX, rightY, {
     align: 'center',
   });
-  rightY += 3.6;
-  doc.text('Mengetahui,', sigCenterX, rightY, { align: 'center' });
-  rightY += 3.4;
+  rightY += 3.8;
   doc.text('Kepala Sekolah,', sigCenterX, rightY, { align: 'center' });
 
-  let nameY = rightY + 18.5;
+  let nameY = rightY + 19;
   if (qrSignature?.qrDataUrl) {
     const qrSize = 20;
     try {
@@ -795,7 +897,7 @@ export async function exportRekapPDF(
         qrSignature.qrDataUrl,
         'PNG',
         sigCenterX - qrSize / 2,
-        rightY + 1.5,
+        rightY + 1.8,
         qrSize,
         qrSize,
         undefined,
@@ -804,12 +906,12 @@ export async function exportRekapPDF(
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(5.4);
       doc.setTextColor(15, 118, 110);
-      doc.text(`Scan verifikasi · ${qrSignature.code}`, sigCenterX, rightY + qrSize + 3.6, {
+      doc.text('Scan untuk verifikasi', sigCenterX, rightY + qrSize + 3.9, {
         align: 'center',
       });
-      nameY = rightY + qrSize + 7.2;
+      nameY = rightY + qrSize + 7.5;
     } catch {
-      nameY = rightY + 18.5;
+      nameY = rightY + 19;
     }
   }
 

@@ -316,6 +316,7 @@ export interface SchoolProfile {
   yayasan: string;
   npsn: string;
   alamat: string;
+  kota: string;
   telepon: string;
   email: string;
   website: string;
@@ -329,6 +330,7 @@ export const DEFAULT_SCHOOL_PROFILE: SchoolProfile = {
   yayasan: '',
   npsn: '',
   alamat: '',
+  kota: '',
   telepon: '',
   email: '',
   website: '',

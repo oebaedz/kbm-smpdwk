@@ -4655,7 +4655,19 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
                   className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-mono tabular-nums min-h-[44px]"
                 />
               </div>
-              <div className="sm:col-span-4">
+              <div className="sm:col-span-3">
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Kota / Tempat TTD (Opsional)
+                </label>
+                <input
+                  type="text"
+                  value={profileForm.kota}
+                  onChange={(e) => setProfileForm({ ...profileForm, kota: e.target.value })}
+                  placeholder="Contoh: Kraksaan"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm min-h-[40px] sm:min-h-[44px]"
+                />
+              </div>
+              <div className="sm:col-span-3">
                 <label className="block text-xs font-medium text-slate-600 mb-1">
                   Tahun Ajaran / Semester (Opsional)
                 </label>
@@ -4663,11 +4675,11 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
                   type="text"
                   value={profileForm.tahun_ajaran}
                   onChange={(e) => setProfileForm({ ...profileForm, tahun_ajaran: e.target.value })}
-                  placeholder="TA 2026/2027 · Semester Ganjil"
+                  placeholder="TA 2026/2027"
                   className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm min-h-[40px] sm:min-h-[44px]"
                 />
               </div>
-              <div className="sm:col-span-5">
+              <div className="sm:col-span-3">
                 <label className="block text-xs font-medium text-slate-600 mb-1">
                   Nama Kepala Sekolah (Opsional)
                 </label>
@@ -4675,7 +4687,7 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
                   type="text"
                   value={profileForm.kepala_sekolah}
                   onChange={(e) => setProfileForm({ ...profileForm, kepala_sekolah: e.target.value })}
-                  placeholder="Nama & Gelar Kepala Sekolah"
+                  placeholder="Nama & Gelar"
                   className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm min-h-[40px] sm:min-h-[44px]"
                 />
               </div>

@@ -39,6 +39,7 @@ CREATE POLICY kbm_cuti_admin_all ON public.kbm_cuti_pengalihan
   FOR ALL USING (public.kbm_is_admin()) WITH CHECK (public.kbm_is_admin());
 
 ALTER TABLE public.kbm_absensi
+  ADD COLUMN IF NOT EXISTS mapel TEXT NOT NULL DEFAULT '',
   ADD COLUMN IF NOT EXISTS cuti_dari_guru_id BIGINT REFERENCES public.kbm_guru(id) ON DELETE SET NULL;
 
 -- ----------------------------------------------------------------------------

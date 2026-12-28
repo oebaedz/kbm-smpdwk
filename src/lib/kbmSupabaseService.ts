@@ -371,12 +371,39 @@ export async function fetchSchoolProfile(): Promise<SchoolProfile> {
   const { data, error } = await supabase
     .from('kbm_sekolah_profil')
     .select(
-      'nama_sekolah, yayasan, npsn, alamat, telepon, email, website, tahun_ajaran, kepala_sekolah, logo_url'
+      'nama_sekolah, yayasan, npsn, alamat, kota, telepon, email, website, tahun_ajaran, kepala_sekolah, logo_url'
     )
     .eq('id', 1)
     .maybeSingle();
 
-  if (error || !data) {
+  if (error) {
+    // Fallback bila migrasi 008 (kolom kota) belum dijalankan
+    const { data: legacy, error: legacyErr } = await supabase
+      .from('kbm_sekolah_profil')
+      .select(
+        'nama_sekolah, yayasan, npsn, alamat, telepon, email, website, tahun_ajaran, kepala_sekolah, logo_url'
+      )
+      .eq('id', 1)
+      .maybeSingle();
+    if (legacyErr || !legacy) {
+      return { ...DEFAULT_SCHOOL_PROFILE };
+    }
+    return {
+      nama_sekolah: String(legacy.nama_sekolah || ''),
+      yayasan: String(legacy.yayasan || ''),
+      npsn: String(legacy.npsn || ''),
+      alamat: String(legacy.alamat || ''),
+      kota: '',
+      telepon: String(legacy.telepon || ''),
+      email: String(legacy.email || ''),
+      website: String(legacy.website || ''),
+      tahun_ajaran: String(legacy.tahun_ajaran || ''),
+      kepala_sekolah: String(legacy.kepala_sekolah || ''),
+      logo_url: String(legacy.logo_url || ''),
+    };
+  }
+
+  if (!data) {
     return { ...DEFAULT_SCHOOL_PROFILE };
   }
 
@@ -385,6 +412,7 @@ export async function fetchSchoolProfile(): Promise<SchoolProfile> {
     yayasan: String(data.yayasan || ''),
     npsn: String(data.npsn || ''),
     alamat: String(data.alamat || ''),
+    kota: String(data.kota || ''),
     telepon: String(data.telepon || ''),
     email: String(data.email || ''),
     website: String(data.website || ''),
@@ -1483,6 +1511,7 @@ export async function saveAdminSchoolProfile(
     yayasan: input.yayasan.trim(),
     npsn: input.npsn.trim(),
     alamat: input.alamat.trim(),
+    kota: input.kota.trim(),
     telepon: input.telepon.trim(),
     email: input.email.trim(),
     website: input.website.trim(),
@@ -1502,7 +1531,7 @@ export async function saveAdminSchoolProfile(
   if (error) {
     unwrapError(
       error,
-      'Gagal menyimpan profil sekolah. Pastikan migrasi 001_kbm_schema.sql sudah dijalankan.'
+      'Gagal menyimpan profil sekolah. Pastikan migrasi 008_fix_mapel_and_kota_ttd.sql sudah dijalankan.'
     );
   }
 
@@ -1510,6 +1539,7 @@ export async function saveAdminSchoolProfile(
     nama_sekolah: payload.nama_sekolah,
     yayasan: payload.yayasan,
     npsn: payload.npsn,
+    kota: payload.kota,
     tahun_ajaran: payload.tahun_ajaran,
     kepala_sekolah: payload.kepala_sekolah,
     has_logo: Boolean(payload.logo_url),
