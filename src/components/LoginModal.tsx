@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Eye, EyeOff, KeyRound, Lock, ShieldCheck, X } from 'lucide-react';
 import {
   claimFirstAdminForSignedInUser,
@@ -29,6 +29,14 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (isOpen) {
+      setError(null);
+      setClaimStep(false);
+      setLoading(false);
+    }
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -55,7 +63,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           setLoading(false);
           return;
         }
-        const user = await signUpAndClaimFirstAdmin(email, nama, password);
+        const user = await signUpAndClaimFirstAdmin(email.trim(), nama, password);
         setPassword('');
         setConfirmPassword('');
         onSuccess(user);
@@ -63,7 +71,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         return;
       }
 
-      const res = await signInWithEmailPassword(email, password);
+      const res = await signInWithEmailPassword(email.trim(), password);
       if (res.needsClaimAdmin) {
         setClaimStep(true);
         setLoading(false);

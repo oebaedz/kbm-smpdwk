@@ -43,10 +43,26 @@ export async function checkNeedsAdminSetup(): Promise<boolean> {
   return Boolean(data);
 }
 
-export async function fetchCurrentUserProfile(): Promise<AuthUser | null> {
-  const { data: sessionData } = await supabase.auth.getSession();
-  const authUser = sessionData.session?.user;
-  if (!authUser) return null;
+export type ProfileLookupResult =
+  | { status: 'ok'; user: AuthUser }
+  | { status: 'unauthenticated' }
+  | { status: 'missing' }
+  | { status: 'inactive' }
+  | { status: 'error'; message: string };
+
+export async function fetchCurrentUserProfileDetailed(knownUser?: {
+  id: string;
+  email?: string | null;
+}): Promise<ProfileLookupResult> {
+  let authUser = knownUser ?? null;
+  if (!authUser) {
+    const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+    if (sessionErr) {
+      return { status: 'error', message: sessionErr.message || 'Gagal membaca sesi login.' };
+    }
+    authUser = sessionData.session?.user ?? null;
+  }
+  if (!authUser) return { status: 'unauthenticated' };
 
   const { data, error } = await supabase
     .from('kbm_profil')
@@ -54,37 +70,83 @@ export async function fetchCurrentUserProfile(): Promise<AuthUser | null> {
     .eq('pengguna_id', authUser.id)
     .maybeSingle();
 
-  if (error || !data || !data.aktif) {
-    return null;
+  if (error) {
+    return {
+      status: 'error',
+      message: error.message || 'Gagal membaca profil pengguna dari database.',
+    };
+  }
+  if (!data) {
+    return { status: 'missing' };
+  }
+  if (!data.aktif) {
+    return { status: 'inactive' };
   }
 
   return {
-    id: data.pengguna_id as string,
-    email: (data.email as string) || authUser.email || '',
-    nama: data.nama as string,
-    peran: data.peran as 'admin' | 'petugas',
-    guru_id: (data.guru_id as number | null) ?? null,
-    aktif: Boolean(data.aktif),
+    status: 'ok',
+    user: {
+      id: data.pengguna_id as string,
+      email: (data.email as string) || authUser.email || '',
+      nama: data.nama as string,
+      peran: data.peran as 'admin' | 'petugas',
+      guru_id: (data.guru_id as number | null) ?? null,
+      aktif: Boolean(data.aktif),
+    },
   };
+}
+
+export async function fetchCurrentUserProfile(knownUser?: {
+  id: string;
+  email?: string | null;
+}): Promise<AuthUser | null> {
+  const res = await fetchCurrentUserProfileDetailed(knownUser);
+  return res.status === 'ok' ? res.user : null;
 }
 
 export async function signInWithEmailPassword(
   identifier: string,
   password: string
 ): Promise<{ user: AuthUser | null; needsClaimAdmin: boolean; authEmail: string }> {
-  const idErr = validateLoginIdentifier(identifier);
+  const cleanedIdentifier = identifier.trim();
+  const idErr = validateLoginIdentifier(cleanedIdentifier);
   if (idErr) throw new Error(idErr);
-  const email = resolveLoginEmail(identifier);
+  const email = resolveLoginEmail(cleanedIdentifier);
 
   const { data, error } = await supabase.auth.signInWithPassword({
     email,
     password,
   });
-  if (error) unwrapError(error, 'Username/email atau kata sandi salah.');
+  if (error) {
+    const rawMsg = (error.message || '').toLowerCase();
+    if (rawMsg.includes('invalid login credentials')) {
+      if (!cleanedIdentifier.includes('@')) {
+        throw new Error(
+          `Username atau kata sandi salah (mencoba "${email}"). Pastikan username tanpa spasi/domain, periksa huruf besar-kecil kata sandi, dan pastikan konfigurasi domain akun (AUTH_USERNAME_DOMAIN & VITE_AUTH_USERNAME_DOMAIN) sama.`
+        );
+      }
+      throw new Error(
+        'Email atau kata sandi salah. Periksa kembali penulisan email serta huruf besar-kecil kata sandi.'
+      );
+    }
+    if (rawMsg.includes('email not confirmed')) {
+      throw new Error(
+        'Email akun ini belum dikonfirmasi di Supabase Auth. Minta Admin mereset kata sandi akun tersebut atau mengonfirmasinya di dashboard Supabase.'
+      );
+    }
+    unwrapError(error, 'Username/email atau kata sandi salah.');
+  }
 
-  const profil = await fetchCurrentUserProfile();
-  if (profil) {
-    return { user: profil, needsClaimAdmin: false, authEmail: profil.email };
+  const lookup = await fetchCurrentUserProfileDetailed(data.user ?? undefined);
+  if (lookup.status === 'ok') {
+    return { user: lookup.user, needsClaimAdmin: false, authEmail: lookup.user.email };
+  }
+  if (lookup.status === 'inactive') {
+    await supabase.auth.signOut();
+    throw new Error('Akun Anda sedang dinonaktifkan oleh Admin.');
+  }
+  if (lookup.status === 'error') {
+    throw new Error(`Gagal memuat profil akun: ${lookup.message}`);
   }
 
   const canClaim = await checkNeedsAdminSetup();
@@ -97,7 +159,7 @@ export async function signInWithEmailPassword(
   }
 
   await supabase.auth.signOut();
-  throw new Error('Akun Anda belum terdaftar atau sedang dinonaktifkan di kbm_profil.');
+  throw new Error('Akun Anda belum terdaftar di profil pengguna (kbm_profil). Hubungi Admin.');
 }
 
 export async function signUpAndClaimFirstAdmin(
@@ -105,9 +167,10 @@ export async function signUpAndClaimFirstAdmin(
   nama: string,
   password: string
 ): Promise<AuthUser> {
-  const idErr = validateLoginIdentifier(identifier);
+  const cleanedIdentifier = identifier.trim();
+  const idErr = validateLoginIdentifier(cleanedIdentifier);
   if (idErr) throw new Error(idErr);
-  const email = resolveLoginEmail(identifier);
+  const email = resolveLoginEmail(cleanedIdentifier);
 
   const { data, error } = await supabase.auth.signUp({
     email,
@@ -126,7 +189,7 @@ export async function signUpAndClaimFirstAdmin(
   });
   if (claimErr) unwrapError(claimErr, 'Gagal mengklaim peran Admin pertama.');
 
-  const profil = await fetchCurrentUserProfile();
+  const profil = await fetchCurrentUserProfile(data.user ?? undefined);
   if (!profil) {
     throw new Error('Gagal memuat profil Admin yang baru dibuat.');
   }
@@ -1509,11 +1572,11 @@ export async function createAdminUser(input: {
   peran: 'admin' | 'petugas';
   guru_id: number | null;
   password: string;
-}): Promise<void> {
+}): Promise<{ email: string; pengguna_id?: string }> {
   const idErr = validateLoginIdentifier(input.email);
   if (idErr) throw new Error(idErr);
 
-  await invokeAdminUsersEdgeFunction(
+  const parsed = await invokeAdminUsersEdgeFunction(
     {
       action: 'create',
       identifier: input.email.trim().toLowerCase(),
@@ -1524,6 +1587,10 @@ export async function createAdminUser(input: {
     },
     'Gagal membuat akun lewat Supabase Edge Function.'
   );
+  return {
+    email: typeof parsed.email === 'string' ? parsed.email : '',
+    pengguna_id: typeof parsed.pengguna_id === 'string' ? parsed.pengguna_id : undefined,
+  };
 }
 
 export async function resetAdminUserPassword(

@@ -7,6 +7,8 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   ChevronUp,
   CopyCheck,
   FileText,
@@ -660,6 +662,22 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
       .sort((a, b) => a.guru_nama.localeCompare(b.guru_nama, 'id'));
   }, [filteredRows]);
 
+  const allGuruCollapsed = useMemo(
+    () =>
+      groupedByGuru.length > 0 &&
+      groupedByGuru.every((g) => collapsedGuruIds.has(g.guru_id)),
+    [groupedByGuru, collapsedGuruIds]
+  );
+
+  const handleToggleAllGuruCollapse = () => {
+    if (groupedByGuru.length === 0) return;
+    if (allGuruCollapsed) {
+      setCollapsedGuruIds(new Set());
+    } else {
+      setCollapsedGuruIds(new Set(groupedByGuru.map((g) => g.guru_id)));
+    }
+  };
+
   const counts = useMemo(() => {
     const nonPiket = rows.filter((r) => r.kelas_jenis !== 'piket');
     const filled = nonPiket.filter((r) => r.status !== '');
@@ -1240,6 +1258,25 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
                   <span>Per Guru</span>
                 </button>
               </div>
+
+              {groupMode === 'guru' && groupedByGuru.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleToggleAllGuruCollapse}
+                  aria-pressed={allGuruCollapsed}
+                  title={allGuruCollapsed ? 'Buka semua daftar guru' : 'Lipat semua daftar guru'}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-[11px] sm:text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 min-h-[40px] sm:min-h-[44px]"
+                >
+                  {allGuruCollapsed ? (
+                    <ChevronsUpDown className="w-3.5 h-3.5 text-teal-700" />
+                  ) : (
+                    <ChevronsDownUp className="w-3.5 h-3.5 text-slate-500" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {allGuruCollapsed ? 'Buka Semua' : 'Lipat Semua'}
+                  </span>
+                </button>
+              )}
             </div>
           </div>
 

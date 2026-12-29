@@ -34,6 +34,7 @@ import { KbmCacheProvider, useKbmCache } from './lib/KbmCacheContext.tsx';
 import {
   checkNeedsAdminSetup,
   fetchCurrentUserProfile,
+  fetchCurrentUserProfileDetailed,
   fetchSchoolProfile,
   signOutUser,
 } from './lib/kbmSupabaseService.ts';
@@ -91,8 +92,13 @@ function AppShell({ todayWib }: { todayWib: string }) {
     };
     init();
 
-    const { data: sub } = supabase.auth.onAuthStateChange((event) => {
+    let pendingTimer: number | null = null;
+    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'INITIAL_SESSION') return;
+      if (pendingTimer !== null) {
+        window.clearTimeout(pendingTimer);
+        pendingTimer = null;
+      }
       if (event === 'SIGNED_OUT') {
         if (mounted) {
           setUser(null);
@@ -100,13 +106,26 @@ function AppShell({ todayWib }: { todayWib: string }) {
         }
         return;
       }
-      fetchCurrentUserProfile().then((profil) => {
-        if (mounted) setUser(profil);
-      });
+      const sessionUser = session?.user;
+      if (!sessionUser) return;
+      // Defer async Supabase DB query outside onAuthStateChange callback to avoid auth-lock deadlocks in supabase-js v2
+      pendingTimer = window.setTimeout(() => {
+        pendingTimer = null;
+        fetchCurrentUserProfileDetailed(sessionUser).then((res) => {
+          if (!mounted) return;
+          if (res.status === 'ok') {
+            setUser(res.user);
+          } else if (res.status === 'missing' || res.status === 'inactive') {
+            setUser(null);
+          }
+          // On transient 'error', keep current user state instead of forcing logout
+        });
+      }, 0);
     });
 
     return () => {
       mounted = false;
+      if (pendingTimer !== null) window.clearTimeout(pendingTimer);
       sub.subscription.unsubscribe();
     };
   }, [clearPrivateCaches]);

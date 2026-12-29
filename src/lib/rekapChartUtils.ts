@@ -60,9 +60,11 @@ function mixHexWithWhite(hex: string, ratio: number): string {
 }
 
 /**
- * Menggambar ringkasan visual 3 panel (Persentase Kehadiran Guru | Grafik Kehadiran Guru | Overall)
- * pada canvas beresolusi tinggi agar hasilnya tajam & identik di PDF (jsPDF) maupun JPG (html-to-image).
- * Rasio aspek: 1140 x 240 (~4.75:1, di A4 usable width 190 mm => tinggi 40 mm).
+ * Menggambar ringkasan visual eksekutif 3 kartu modern:
+ * 1) Donut Ring Persentase Kehadiran + legenda bersih
+ * 2) Horizontal Rounded Bar Sebaran Performa Guru
+ * 3) Grid KPI 2x3 bernuansa warna lembut
+ * Rasio aspek: 1140 x 260 (~4.38:1, di A4 usable width 190 mm => tinggi ~43.3 mm).
  */
 export function renderRekapSummaryChartsDataUrl(
   params: RenderRekapSummaryChartsParams
@@ -70,7 +72,7 @@ export function renderRekapSummaryChartsDataUrl(
   const { summaries, totals, persenColors = DEFAULT_PERSEN_COLORS } = params;
 
   const logicalW = 1140;
-  const logicalH = 240;
+  const logicalH = 260;
   const dpr = 2;
 
   const canvas = document.createElement('canvas');
@@ -82,215 +84,193 @@ export function renderRekapSummaryChartsDataUrl(
   ctx.scale(dpr, dpr);
   ctx.textBaseline = 'middle';
 
-  const fontStack = '"Inter", "Helvetica Neue", Arial, sans-serif';
+  const fontStack = '"Inter", "Segoe UI", "Helvetica Neue", Arial, sans-serif';
 
   // Background putih bersih
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, logicalW, logicalH);
 
-  const headerH = 32;
-  const col1W = 390; // Pie chart
-  const col2W = 350; // Bar chart
-  const col3W = logicalW - col1W - col2W; // Overall (400)
+  const gap = 14;
+  const padY = 4;
+  const cardH = logicalH - padY * 2;
+  const card1W = 392;
+  const card2W = 368;
+  const card3W = logicalW - card1W - card2W - gap * 2; // 352
+
   const x1 = 0;
-  const x2 = col1W;
-  const x3 = col1W + col2W;
+  const x2 = x1 + card1W + gap;
+  const x3 = x2 + card2W + gap;
 
-  // Header strip hijau/teal lembut seperti lampiran
-  ctx.fillStyle = '#99d5c9';
-  ctx.fillRect(0, 0, logicalW, headerH);
-
-  // Header titles
-  ctx.font = `700 15px ${fontStack}`;
-  ctx.fillStyle = '#0f172a';
-  ctx.textAlign = 'center';
-  ctx.fillText('Persentase Kehadiran Guru', x1 + col1W / 2, headerH / 2 + 0.5);
-  ctx.fillText('Grafik Kehadiran Guru', x2 + col2W / 2, headerH / 2 + 0.5);
-  ctx.fillText('Overall', x3 + col3W / 2, headerH / 2 + 0.5);
-
-  // Outer border & vertical dividers
-  ctx.strokeStyle = '#0f766e';
-  ctx.lineWidth = 1.6;
-  ctx.strokeRect(0.8, 0.8, logicalW - 1.6, logicalH - 1.6);
-
-  ctx.beginPath();
-  ctx.moveTo(0, headerH);
-  ctx.lineTo(logicalW, headerH);
-  ctx.moveTo(x2, 0);
-  ctx.lineTo(x2, logicalH);
-  ctx.moveTo(x3, 0);
-  ctx.lineTo(x3, logicalH);
-  ctx.stroke();
-
-  // =========================================================================
-  // PANEL 1: PIE CHART (Persentase Kehadiran Guru)
-  // =========================================================================
-  const pieCx = x1 + col1W / 2;
-  const pieCy = headerH + (logicalH - headerH) / 2 + 2;
-  const pieR = 66;
-
-  const pieItems = [
-    { label: 'Hadir', value: totals.hadir, color: '#10b981', shade: '#047857' },
-    { label: 'Sakit', value: totals.sakit, color: '#3b82f6', shade: '#1d4ed8' },
-    { label: 'Izin', value: totals.izin, color: '#eab308', shade: '#a16207' },
-    { label: 'Alpha', value: totals.alpha, color: '#ef4444', shade: '#b91c1c' },
-    { label: 'Cuti', value: totals.cuti, color: '#6366f1', shade: '#4338ca' },
-  ].filter((it) => it.value > 0);
-
-  const pieSum = pieItems.reduce((s, it) => s + it.value, 0);
-
-  if (pieSum === 0) {
-    ctx.beginPath();
-    ctx.arc(pieCx, pieCy, pieR, 0, Math.PI * 2);
-    ctx.fillStyle = '#e2e8f0';
-    ctx.fill();
-    ctx.font = `500 13px ${fontStack}`;
-    ctx.fillStyle = '#64748b';
-    ctx.textAlign = 'center';
-    ctx.fillText('Belum ada data', pieCx, pieCy);
-  } else {
-    // Subtle soft shadow under pie (flat, refined depth matching attachment)
+  const drawCard = (
+    cx: number,
+    cw: number,
+    title: string,
+    subtitle: string,
+    accentStart: string,
+    accentEnd: string
+  ) => {
     ctx.save();
-    ctx.beginPath();
-    ctx.ellipse(pieCx, pieCy + 8, pieR + 1, pieR * 0.94, 0, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.08)';
+    roundRectPath(ctx, cx + 1, padY + 1, cw - 2, cardH - 2, 14);
+    ctx.fillStyle = '#f8fafc';
     ctx.fill();
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+
+    // Accent strip di atas kartu (clipped ke radius kartu)
+    ctx.clip();
+    const grad = ctx.createLinearGradient(cx, padY, cx + cw, padY);
+    grad.addColorStop(0, accentStart);
+    grad.addColorStop(1, accentEnd);
+    ctx.fillStyle = grad;
+    ctx.fillRect(cx, padY, cw, 5);
     ctx.restore();
 
-    // Start from top (-90 deg) clockwise
+    ctx.textAlign = 'left';
+    ctx.font = `700 13.5px ${fontStack}`;
+    ctx.fillStyle = '#0f172a';
+    ctx.fillText(title, cx + 18, padY + 26);
+
+    ctx.font = `500 10.5px ${fontStack}`;
+    ctx.fillStyle = '#64748b';
+    ctx.fillText(subtitle, cx + 18, padY + 42);
+  };
+
+  drawCard(
+    x1,
+    card1W,
+    'Komposisi Kehadiran',
+    'Proporsi seluruh jam KBM efektif',
+    '#0f766e',
+    '#14b8a6'
+  );
+  drawCard(
+    x2,
+    card2W,
+    'Distribusi Performa Guru',
+    'Berdasarkan kategori persentase hadir',
+    '#0284c7',
+    '#38bdf8'
+  );
+  drawCard(
+    x3,
+    card3W,
+    'Ringkasan Total Jam',
+    'Akumulasi periode berjalan',
+    '#334155',
+    '#0f766e'
+  );
+
+  // =========================================================================
+  // PANEL 1: MODERN DONUT RING CHART
+  // =========================================================================
+  const donutCx = x1 + 98;
+  const donutCy = padY + 148;
+  const donutOuterR = 66;
+  const ringThickness = 20;
+  const donutMidR = donutOuterR - ringThickness / 2;
+
+  const pieItems = [
+    { label: 'Hadir', value: totals.hadir, color: '#059669' },
+    { label: 'Sakit', value: totals.sakit, color: '#2563eb' },
+    { label: 'Izin', value: totals.izin, color: '#d97706' },
+    { label: 'Alpha', value: totals.alpha, color: '#e11d48' },
+    { label: 'Cuti', value: totals.cuti, color: '#4f46e5' },
+  ];
+  const activeSlices = pieItems.filter((it) => it.value > 0);
+  const pieSum = activeSlices.reduce((s, it) => s + it.value, 0);
+  const overallPct = totals.efektif > 0 ? (totals.hadir / totals.efektif) * 100 : 0;
+
+  // Base track ring
+  ctx.beginPath();
+  ctx.arc(donutCx, donutCy, donutMidR, 0, Math.PI * 2);
+  ctx.strokeStyle = '#e2e8f0';
+  ctx.lineWidth = ringThickness;
+  ctx.stroke();
+
+  if (pieSum > 0) {
     let angle = -Math.PI / 2;
-    const slices: Array<{
-      label: string;
-      value: number;
-      pct: number;
-      color: string;
-      startAngle: number;
-      endAngle: number;
-      midAngle: number;
-    }> = [];
-
-    for (const it of pieItems) {
+    for (const it of activeSlices) {
       const span = (it.value / pieSum) * Math.PI * 2;
-      const startAngle = angle;
-      const endAngle = angle + span;
-      const midAngle = startAngle + span / 2;
-      slices.push({
-        label: it.label,
-        value: it.value,
-        pct: (it.value / pieSum) * 100,
-        color: it.color,
-        startAngle,
-        endAngle,
-        midAngle,
-      });
+      const gapRad = activeSlices.length > 1 ? 0.025 : 0;
+      const drawStart = angle + gapRad / 2;
+      const drawEnd = Math.max(drawStart + 0.008, angle + span - gapRad / 2);
 
       ctx.beginPath();
-      ctx.moveTo(pieCx, pieCy);
-      ctx.arc(pieCx, pieCy, pieR, startAngle, endAngle);
-      ctx.closePath();
-      ctx.fillStyle = it.color;
-      ctx.fill();
-      ctx.strokeStyle = '#FFFFFF';
-      ctx.lineWidth = pieItems.length > 1 ? 1.5 : 0;
+      ctx.arc(donutCx, donutCy, donutMidR, drawStart, drawEnd);
+      ctx.strokeStyle = it.color;
+      ctx.lineWidth = ringThickness;
+      ctx.lineCap = 'butt';
       ctx.stroke();
-
-      angle = endAngle;
+      angle += span;
     }
 
-    // Separate callout labels into right & left sides and prevent vertical overlap
-    interface CalloutLabel {
-      slice: (typeof slices)[number];
-      side: 'left' | 'right';
-      edgeX: number;
-      edgeY: number;
-      labelY: number;
-    }
+    // Inner white disc for clean contrast
+    ctx.beginPath();
+    ctx.arc(donutCx, donutCy, donutOuterR - ringThickness - 2, 0, Math.PI * 2);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fill();
 
-    const leftLabels: CalloutLabel[] = [];
-    const rightLabels: CalloutLabel[] = [];
+    ctx.textAlign = 'center';
+    ctx.font = `800 22px ${fontStack}`;
+    ctx.fillStyle = '#0f172a';
+    ctx.fillText(fmtPctId(overallPct), donutCx, donutCy - 6);
 
-    for (const s of slices) {
-      const cos = Math.cos(s.midAngle);
-      const sin = Math.sin(s.midAngle);
-      const edgeX = pieCx + cos * (pieR - 2);
-      const edgeY = pieCy + sin * (pieR - 2);
-      const rawY = pieCy + sin * (pieR + 18);
-      const side: 'left' | 'right' = cos >= 0 ? 'right' : 'left';
-      const entry: CalloutLabel = { slice: s, side, edgeX, edgeY, labelY: rawY };
-      if (side === 'right') rightLabels.push(entry);
-      else leftLabels.push(entry);
-    }
-
-    const minY = headerH + 22;
-    const maxY = logicalH - 22;
-    const minGap = 34;
-
-    const layoutSide = (list: CalloutLabel[]) => {
-      list.sort((a, b) => a.labelY - b.labelY);
-      for (let i = 0; i < list.length; i++) {
-        list[i].labelY = Math.max(minY, Math.min(maxY, list[i].labelY));
-      }
-      for (let i = 1; i < list.length; i++) {
-        if (list[i].labelY - list[i - 1].labelY < minGap) {
-          list[i].labelY = list[i - 1].labelY + minGap;
-        }
-      }
-      if (list.length > 0 && list[list.length - 1].labelY > maxY) {
-        const overflow = list[list.length - 1].labelY - maxY;
-        for (let i = list.length - 1; i >= 0; i--) {
-          list[i].labelY -= overflow;
-          if (i < list.length - 1 && list[i + 1].labelY - list[i].labelY < minGap) {
-            list[i].labelY = list[i + 1].labelY - minGap;
-          }
-        }
-      }
-    };
-
-    layoutSide(leftLabels);
-    layoutSide(rightLabels);
-
-    const drawCallout = (item: CalloutLabel) => {
-      const isRight = item.side === 'right';
-      const elbowX = isRight ? pieCx + pieR + 18 : pieCx - pieR - 18;
-      const anchorX = isRight ? x1 + col1W - 18 : x1 + 18;
-
-      ctx.strokeStyle = '#64748b';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(item.edgeX, item.edgeY);
-      ctx.lineTo(elbowX, item.labelY);
-      ctx.lineTo(isRight ? anchorX - 66 : anchorX + 66, item.labelY);
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.arc(item.edgeX, item.edgeY, 2.2, 0, Math.PI * 2);
-      ctx.fillStyle = item.slice.color;
-      ctx.fill();
-
-      ctx.textAlign = isRight ? 'right' : 'left';
-      ctx.font = `700 12.5px ${fontStack}`;
-      ctx.fillStyle = '#0f172a';
-      ctx.fillText(item.slice.label, anchorX, item.labelY - 7);
-
-      ctx.font = `500 12px ${fontStack}`;
-      ctx.fillStyle = '#475569';
-      ctx.fillText(fmtPctId(item.slice.pct), anchorX, item.labelY + 9);
-    };
-
-    leftLabels.forEach(drawCallout);
-    rightLabels.forEach(drawCallout);
+    ctx.font = `600 9.5px ${fontStack}`;
+    ctx.fillStyle = '#64748b';
+    ctx.fillText('Tingkat Hadir', donutCx, donutCy + 14);
+  } else {
+    ctx.textAlign = 'center';
+    ctx.font = `600 12px ${fontStack}`;
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText('Kosong', donutCx, donutCy);
   }
 
+  // Vertical Legend beside Donut
+  const legendX = x1 + 190;
+  const legendW = card1W - 208;
+  const legendStartY = padY + 84;
+  const legendRowGap = 31;
+
+  pieItems.forEach((it, idx) => {
+    const ly = legendStartY + idx * legendRowGap;
+    const pct = pieSum > 0 ? (it.value / pieSum) * 100 : 0;
+
+    // Color dot
+    ctx.beginPath();
+    ctx.arc(legendX + 5, ly, 5, 0, Math.PI * 2);
+    ctx.fillStyle = it.value > 0 ? it.color : '#cbd5e1';
+    ctx.fill();
+
+    // Label
+    ctx.textAlign = 'left';
+    ctx.font = `600 12px ${fontStack}`;
+    ctx.fillStyle = it.value > 0 ? '#1e293b' : '#94a3b8';
+    ctx.fillText(it.label, legendX + 16, ly);
+
+    // Value & Percentage aligned right
+    ctx.textAlign = 'right';
+    ctx.font = `700 12px ${fontStack}`;
+    ctx.fillStyle = it.value > 0 ? '#0f172a' : '#cbd5e1';
+    ctx.fillText(it.value > 0 ? fmtPctId(pct) : '-', legendX + legendW, ly - 5.5);
+
+    ctx.font = `500 9.5px ${fontStack}`;
+    ctx.fillStyle = it.value > 0 ? '#64748b' : '#cbd5e1';
+    ctx.fillText(it.value > 0 ? `${it.value} jam` : '0 jam', legendX + legendW, ly + 7.5);
+  });
+
   // =========================================================================
-  // PANEL 2: VERTICAL BAR CHART (Grafik Kehadiran Guru)
+  // PANEL 2: MODERN HORIZONTAL ROUNDED BAR CHART
   // =========================================================================
   let countDanger = 0; // < 80%
-  let countWarn = 0;   // < 90% (80 - <90)
-  let countGood = 0;   // < 100% (90 - <100)
+  let countWarn = 0;   // < 90%
+  let countGood = 0;   // < 100%
   let countPerfect = 0; // 100%
+  let totalActiveGuru = 0;
 
   for (const s of summaries) {
     if (s.jam_efektif <= 0) continue;
+    totalActiveGuru += 1;
     const tier = getPersenTier(s.persentase_eff, true);
     if (tier === 'danger') countDanger += 1;
     else if (tier === 'warn') countWarn += 1;
@@ -299,135 +279,107 @@ export function renderRekapSummaryChartsDataUrl(
   }
 
   const buckets = [
-    { label: '< 80%', count: countDanger, color: persenColors.danger },
-    { label: '< 90%', count: countWarn, color: persenColors.warn },
-    { label: '< 100%', count: countGood, color: persenColors.good },
-    { label: '100%', count: countPerfect, color: persenColors.perfect },
+    { label: '100%', sub: 'Sempurna', count: countPerfect, color: persenColors.perfect },
+    { label: '< 100%', sub: 'Baik', count: countGood, color: persenColors.good },
+    { label: '< 90%', sub: 'Perlu Pantau', count: countWarn, color: persenColors.warn },
+    { label: '< 80%', sub: 'Perhatian', count: countDanger, color: persenColors.danger },
   ];
 
-  const chartLeft = x2 + 44;
-  const chartRight = x2 + col2W - 22;
-  const chartTop = headerH + 26;
-  const chartBottom = logicalH - 36;
-  const chartW = chartRight - chartLeft;
-  const chartH = chartBottom - chartTop;
+  const barMaxVal = Math.max(1, totalActiveGuru, ...buckets.map((b) => b.count));
+  const barTrackX = x2 + 90;
+  const barTrackW = card2W - 186;
+  const barTrackH = 18;
+  const barStartY = padY + 86;
+  const barRowStep = 40;
 
-  const rawMax = Math.max(4, ...buckets.map((b) => b.count));
-  const stepSize =
-    rawMax <= 5 ? 1 : rawMax <= 10 ? 2 : rawMax <= 25 ? 5 : rawMax <= 50 ? 10 : Math.ceil(rawMax / 5 / 5) * 5;
-  const yMax = Math.ceil(rawMax / stepSize) * stepSize;
-  const numSteps = Math.max(1, Math.round(yMax / stepSize));
-
-  // Gridlines & Y labels
-  ctx.font = `500 11.5px ${fontStack}`;
-  ctx.textAlign = 'right';
-  for (let i = 0; i <= numSteps; i++) {
-    const val = i * stepSize;
-    const gy = chartBottom - (val / yMax) * chartH;
-    ctx.strokeStyle = i === 0 ? '#94a3b8' : '#e2e8f0';
-    ctx.lineWidth = i === 0 ? 1.2 : 1;
-    ctx.beginPath();
-    ctx.moveTo(chartLeft, gy);
-    ctx.lineTo(chartRight, gy);
-    ctx.stroke();
-
-    ctx.fillStyle = '#475569';
-    ctx.fillText(String(val), chartLeft - 8, gy);
-  }
-
-  // Vertical bars
-  const slotW = chartW / buckets.length;
-  const barW = Math.min(48, slotW * 0.64);
   buckets.forEach((b, idx) => {
-    const bx = chartLeft + idx * slotW + (slotW - barW) / 2;
-    const bh = yMax > 0 ? (b.count / yMax) * chartH : 0;
-    const by = chartBottom - bh;
+    const by = barStartY + idx * barRowStep;
+    const ratio = b.count / barMaxVal;
+    const pctGuru = totalActiveGuru > 0 ? Math.round((b.count / totalActiveGuru) * 100) : 0;
 
+    // Category label on left
+    ctx.textAlign = 'left';
+    ctx.font = `700 12px ${fontStack}`;
+    ctx.fillStyle = '#0f172a';
+    ctx.fillText(b.label, x2 + 18, by - 2.5);
+
+    ctx.font = `500 9.5px ${fontStack}`;
+    ctx.fillStyle = '#64748b';
+    ctx.fillText(b.sub, x2 + 18, by + 10.5);
+
+    // Track pill background
+    const trackTop = by - barTrackH / 2 + 2;
+    roundRectPath(ctx, barTrackX, trackTop, barTrackW, barTrackH, 9);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fill();
+
+    // Filled rounded bar
     if (b.count > 0) {
-      // Soft tinted fill + strong top accent border matching clean PDF aesthetic
-      roundRectPath(ctx, bx, by, barW, Math.max(3, bh), 4);
-      ctx.fillStyle = mixHexWithWhite(b.color, 0.25);
+      const fillW = Math.max(16, barTrackW * ratio);
+      const bGrad = ctx.createLinearGradient(barTrackX, trackTop, barTrackX + fillW, trackTop);
+      bGrad.addColorStop(0, mixHexWithWhite(b.color, 0.78));
+      bGrad.addColorStop(1, b.color);
+      roundRectPath(ctx, barTrackX, trackTop, fillW, barTrackH, 9);
+      ctx.fillStyle = bGrad;
       ctx.fill();
-      ctx.strokeStyle = b.color;
-      ctx.lineWidth = 1.6;
-      ctx.stroke();
-
-      // Solid top cap line
-      ctx.fillStyle = b.color;
-      ctx.fillRect(bx + 1, by, barW - 2, Math.min(4, Math.max(2, bh)));
-
-      // Count label above bar
-      ctx.font = `700 12.5px ${fontStack}`;
-      ctx.fillStyle = b.color;
-      ctx.textAlign = 'center';
-      ctx.fillText(String(b.count), bx + barW / 2, by - 10);
-    } else {
-      ctx.font = `500 11px ${fontStack}`;
-      ctx.fillStyle = '#94a3b8';
-      ctx.textAlign = 'center';
-      ctx.fillText('0', bx + barW / 2, chartBottom - 10);
     }
 
-    // X category label
-    ctx.font = `600 11.5px ${fontStack}`;
-    ctx.fillStyle = '#334155';
-    ctx.textAlign = 'center';
-    ctx.fillText(b.label, bx + barW / 2, chartBottom + 16);
+    // Right value label
+    ctx.textAlign = 'right';
+    ctx.font = `700 12px ${fontStack}`;
+    ctx.fillStyle = b.count > 0 ? '#0f172a' : '#94a3b8';
+    ctx.fillText(b.count > 0 ? `${b.count} guru` : '-', x2 + card2W - 18, by - 2.5);
+
+    ctx.font = `500 9.5px ${fontStack}`;
+    ctx.fillStyle = b.count > 0 ? '#64748b' : '#cbd5e1';
+    ctx.fillText(b.count > 0 ? `${pctGuru}%` : '', x2 + card2W - 18, by + 10.5);
   });
 
   // =========================================================================
-  // PANEL 3: OVERALL (2x3 KPI GRID)
+  // PANEL 3: MODERN 2x3 SOFT-TINTED KPI TILES
   // =========================================================================
   const kpiRows = [
     [
-      { label: 'Jam Efektif', value: totals.efektif, color: '#0f172a' },
-      { label: 'Hadir', value: totals.hadir, color: '#10b981' },
-      { label: 'Sakit', value: totals.sakit, color: '#2563eb' },
+      { label: 'Jam Efektif', value: totals.efektif, color: '#0f172a', bg: '#ffffff', border: '#cbd5e1' },
+      { label: 'Hadir', value: totals.hadir, color: '#047857', bg: '#ecfdf5', border: '#a7f3d0' },
+      { label: 'Sakit', value: totals.sakit, color: '#1d4ed8', bg: '#eff6ff', border: '#bfdbfe' },
     ],
     [
-      { label: 'Izin', value: totals.izin, color: '#ca8a04' },
-      { label: 'Alpha', value: totals.alpha, color: '#dc2626' },
-      { label: 'Cuti', value: totals.cuti, color: '#4f46e5' },
+      { label: 'Izin', value: totals.izin, color: '#b45309', bg: '#fffbeb', border: '#fde68a' },
+      { label: 'Alpha', value: totals.alpha, color: '#be123c', bg: '#fff1f2', border: '#fecdd3' },
+      { label: 'Cuti', value: totals.cuti, color: '#4338ca', bg: '#eef2ff', border: '#c7d2fe' },
     ],
   ];
 
-  const padTop = headerH + 6;
-  const gridH = logicalH - padTop - 6;
-  const rowH = gridH / 2;
-  const kpiColW = col3W / 3;
-
-  // Inner horizontal line dividing row 1 & row 2
-  ctx.strokeStyle = '#cbd5e1';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(x3 + 12, padTop + rowH);
-  ctx.lineTo(x3 + col3W - 12, padTop + rowH);
-  ctx.stroke();
-
-  // Subtle vertical dividers between KPI cells
-  ctx.strokeStyle = '#f1f5f9';
-  ctx.beginPath();
-  ctx.moveTo(x3 + kpiColW, padTop + 10);
-  ctx.lineTo(x3 + kpiColW, logicalH - 16);
-  ctx.moveTo(x3 + kpiColW * 2, padTop + 10);
-  ctx.lineTo(x3 + kpiColW * 2, logicalH - 16);
-  ctx.stroke();
+  const kpiPadX = 16;
+  const kpiGap = 10;
+  const kpiTop = padY + 66;
+  const kpiTileW = (card3W - kpiPadX * 2 - kpiGap * 2) / 3;
+  const kpiTileH = (cardH - 84 - kpiGap) / 2;
 
   kpiRows.forEach((row, rIdx) => {
-    const ryTop = padTop + rIdx * rowH;
-    row.forEach((cell, cIdx) => {
-      const cx = x3 + cIdx * kpiColW + kpiColW / 2;
+    row.forEach((tile, cIdx) => {
+      const tx = x3 + kpiPadX + cIdx * (kpiTileW + kpiGap);
+      const ty = kpiTop + rIdx * (kpiTileH + kpiGap);
+
+      roundRectPath(ctx, tx, ty, kpiTileW, kpiTileH, 10);
+      ctx.fillStyle = tile.bg;
+      ctx.fill();
+      ctx.strokeStyle = tile.border;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      // Tiny colored dot accent + label
       ctx.textAlign = 'center';
+      ctx.font = `700 10.5px ${fontStack}`;
+      ctx.fillStyle = '#475569';
+      ctx.fillText(tile.label.toUpperCase(), tx + kpiTileW / 2, ty + kpiTileH * 0.29);
 
-      ctx.font = `600 13px ${fontStack}`;
-      ctx.fillStyle = '#334155';
-      ctx.fillText(cell.label, cx, ryTop + rowH * 0.27);
-
-      const numStr = String(cell.value);
-      const fontSize = numStr.length >= 5 ? 30 : numStr.length === 4 ? 34 : 38;
-      ctx.font = `800 ${fontSize}px ${fontStack}`;
-      ctx.fillStyle = cell.color;
-      ctx.fillText(numStr, cx, ryTop + rowH * 0.66);
+      const displayVal = tile.value === 0 ? '-' : String(tile.value);
+      const fSize = displayVal.length >= 5 ? 22 : displayVal.length === 4 ? 26 : 30;
+      ctx.font = `800 ${fSize}px ${fontStack}`;
+      ctx.fillStyle = tile.value === 0 ? '#94a3b8' : tile.color;
+      ctx.fillText(displayVal, tx + kpiTileW / 2, ty + kpiTileH * 0.67);
     });
   });
 

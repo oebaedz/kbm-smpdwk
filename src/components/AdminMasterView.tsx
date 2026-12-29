@@ -25,6 +25,7 @@ import { useSearchParams } from 'react-router-dom';
 import {
   formatAccountIdentifier,
   generateTemporaryPassword,
+  USERNAME_EMAIL_DOMAIN,
 } from '../lib/authUtils.ts';
 import { useKbmCache, type MasterTabKey } from '../lib/KbmCacheContext.tsx';
 import { JadwalGeneratorView } from './JadwalGeneratorView.tsx';
@@ -1255,13 +1256,25 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
   const handleAddUser = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await createAdminUser({
+      const submittedIdentifier = newUser.email.trim().toLowerCase();
+      const created = await createAdminUser({
         ...newUser,
         guru_id: newUser.peran === 'petugas' ? newUser.guru_id : null,
       });
       setNewUser({ ...newUser, email: '', nama: '', password: '' });
       await loadAll();
-      notifyOk('Akun baru berhasil dibuat & langsung aktif.');
+      const expectedSuffix = `@${USERNAME_EMAIL_DOMAIN}`;
+      if (
+        !submittedIdentifier.includes('@') &&
+        created.email &&
+        !created.email.toLowerCase().endsWith(expectedSuffix)
+      ) {
+        notifyOk(
+          `Akun dibuat dengan email "${created.email}". Perhatian: domain Edge Function berbeda dengan "${USERNAME_EMAIL_DOMAIN}" — samakan AUTH_USERNAME_DOMAIN & VITE_AUTH_USERNAME_DOMAIN agar login username berhasil.`
+        );
+      } else {
+        notifyOk('Akun baru berhasil dibuat & langsung aktif.');
+      }
     } catch (err) {
       notifyErr(err);
     }

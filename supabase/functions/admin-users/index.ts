@@ -285,7 +285,7 @@ Deno.serve(async (req: Request) => {
 
     const { error: updateErr } = await adminClient.auth.admin.updateUserById(
       targetId,
-      { password: newPassword }
+      { password: newPassword, email_confirm: true }
     );
 
     if (updateErr) {

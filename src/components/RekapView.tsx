@@ -1956,14 +1956,14 @@ export const RekapView: React.FC<RekapViewProps> = ({
               <tr className="bg-teal-800 text-white font-semibold">
                 <th className="py-2 px-2 text-center border border-teal-700 w-10">No</th>
                 <th className="py-2 px-2.5 text-center border border-teal-700">Nama Guru</th>
-                <th className="py-2 px-2 text-center border border-teal-700 w-24">
+                <th className="py-2 px-2 text-center border border-teal-700 w-24 whitespace-nowrap">
                   {includePiket ? 'Jam Efektif*' : 'Jam Efektif'}
                 </th>
-                <th className="py-2 px-1.5 text-center border border-teal-700 w-11">H</th>
-                <th className="py-2 px-1.5 text-center border border-teal-700 w-11">I</th>
-                <th className="py-2 px-1.5 text-center border border-teal-700 w-11">S</th>
-                <th className="py-2 px-1.5 text-center border border-teal-700 w-11">A</th>
-                <th className="py-2 px-1.5 text-center border border-teal-700 w-11">C</th>
+                <th className="py-2 px-1.5 text-center border border-teal-700 w-14">Hadir</th>
+                <th className="py-2 px-1.5 text-center border border-teal-700 w-12">Izin</th>
+                <th className="py-2 px-1.5 text-center border border-teal-700 w-12">Sakit</th>
+                <th className="py-2 px-1.5 text-center border border-teal-700 w-14">Alpha</th>
+                <th className="py-2 px-1.5 text-center border border-teal-700 w-12">Cuti</th>
                 <th className="py-2 px-2 text-center border border-teal-700 w-16">Piket</th>
                 {showGantiCol && (
                   <th className="py-2 px-2 text-center border border-teal-700 w-16">Ganti</th>
@@ -1974,6 +1974,7 @@ export const RekapView: React.FC<RekapViewProps> = ({
             <tbody>
               {exportSummaries.map((s, idx) => {
                 const pc = getPersenBadgeColors(s.persentase_eff, s.jam_efektif > 0, persenColors);
+                const fmtZero = (n: number) => (n === 0 ? '-' : n);
                 return (
                   <tr
                     key={s.guru_id}
@@ -1986,36 +1987,36 @@ export const RekapView: React.FC<RekapViewProps> = ({
                       {s.guru_nama}
                     </td>
                     <td className="py-1.5 px-2 text-center border border-slate-200 font-mono tabular-nums font-semibold text-teal-800">
-                      {s.jam_efektif}
+                      {fmtZero(s.jam_efektif)}
                     </td>
                     <td className="py-1.5 px-1.5 text-center border border-slate-200 font-mono tabular-nums text-emerald-700">
-                      {s.hadir_eff}
+                      {fmtZero(s.hadir_eff)}
                     </td>
                     <td className="py-1.5 px-1.5 text-center border border-slate-200 font-mono tabular-nums text-sky-700">
-                      {s.izin_eff}
+                      {fmtZero(s.izin_eff)}
                     </td>
                     <td className="py-1.5 px-1.5 text-center border border-slate-200 font-mono tabular-nums text-amber-700">
-                      {s.sakit_eff}
+                      {fmtZero(s.sakit_eff)}
                     </td>
                     <td className="py-1.5 px-1.5 text-center border border-slate-200 font-mono tabular-nums text-rose-700">
-                      {s.alpha_eff}
+                      {fmtZero(s.alpha_eff)}
                     </td>
                     <td className="py-1.5 px-1.5 text-center border border-slate-200 font-mono tabular-nums text-indigo-700">
-                      {s.cuti_eff}
+                      {fmtZero(s.cuti_eff)}
                     </td>
                     <td className="py-1.5 px-2 text-center border border-slate-200 font-mono tabular-nums text-slate-600">
-                      {s.piket_hadir}/{s.piket_total}
+                      {s.piket_total > 0 ? `${s.piket_hadir}/${s.piket_total}` : ''}
                     </td>
                     {showGantiCol && (
                       <td className="py-1.5 px-2 text-center border border-slate-200 font-mono tabular-nums text-indigo-700">
-                        {s.ganti_total > 0 ? `${s.ganti_hadir}/${s.ganti_total}` : '—'}
+                        {s.ganti_total > 0 ? `${s.ganti_hadir}/${s.ganti_total}` : '-'}
                       </td>
                     )}
                     <td
                       className="py-1.5 px-2 text-center border border-slate-200 font-mono font-bold tabular-nums"
                       style={{ color: pc.textHex, backgroundColor: pc.bgHex }}
                     >
-                      {s.jam_efektif > 0 ? formatPersenIndo(s.persentase_eff) : '—'}
+                      {s.jam_efektif > 0 ? formatPersenIndo(s.persentase_eff) : '-'}
                     </td>
                   </tr>
                 );
@@ -2028,42 +2029,47 @@ export const RekapView: React.FC<RekapViewProps> = ({
                   exportTotals.efektif > 0,
                   persenColors
                 );
+                const fmtZero = (n: number) => (n === 0 ? '-' : n);
                 return (
                   <tr className="bg-slate-100 font-bold text-slate-900">
                     <td colSpan={2} className="py-2 px-2.5 border border-slate-300 text-center">
                       TOTAL / RATA-RATA
                     </td>
                     <td className="py-2 px-2 text-center border border-slate-300 font-mono tabular-nums text-teal-900">
-                      {exportTotals.efektif}
+                      {fmtZero(exportTotals.efektif)}
                     </td>
                     <td className="py-2 px-1.5 text-center border border-slate-300 font-mono tabular-nums">
-                      {exportTotals.hadir}
+                      {fmtZero(exportTotals.hadir)}
                     </td>
                     <td className="py-2 px-1.5 text-center border border-slate-300 font-mono tabular-nums">
-                      {exportTotals.izin}
+                      {fmtZero(exportTotals.izin)}
                     </td>
                     <td className="py-2 px-1.5 text-center border border-slate-300 font-mono tabular-nums">
-                      {exportTotals.sakit}
+                      {fmtZero(exportTotals.sakit)}
                     </td>
                     <td className="py-2 px-1.5 text-center border border-slate-300 font-mono tabular-nums">
-                      {exportTotals.alpha}
+                      {fmtZero(exportTotals.alpha)}
                     </td>
                     <td className="py-2 px-1.5 text-center border border-slate-300 font-mono tabular-nums">
-                      {exportTotals.cuti}
+                      {fmtZero(exportTotals.cuti)}
                     </td>
                     <td className="py-2 px-2 text-center border border-slate-300 font-mono tabular-nums">
-                      {exportTotals.piketHadir}/{exportTotals.piketTotal}
+                      {exportTotals.piketTotal > 0
+                        ? `${exportTotals.piketHadir}/${exportTotals.piketTotal}`
+                        : ''}
                     </td>
                     {showGantiCol && (
                       <td className="py-2 px-2 text-center border border-slate-300 font-mono tabular-nums text-indigo-800">
-                        {exportTotals.gantiTotal > 0 ? `${exportTotals.gantiHadir}/${exportTotals.gantiTotal}` : '—'}
+                        {exportTotals.gantiTotal > 0
+                          ? `${exportTotals.gantiHadir}/${exportTotals.gantiTotal}`
+                          : '-'}
                       </td>
                     )}
                     <td
                       className="py-2 px-2 text-center border border-slate-300 font-mono font-bold tabular-nums"
                       style={{ color: tpc.textHex, backgroundColor: tpc.bgHex }}
                     >
-                      {exportTotals.efektif > 0 ? formatPersenIndo(exportTotals.pct) : '—'}
+                      {exportTotals.efektif > 0 ? formatPersenIndo(exportTotals.pct) : '-'}
                     </td>
                   </tr>
                 );
@@ -2073,21 +2079,24 @@ export const RekapView: React.FC<RekapViewProps> = ({
 
           {/* Footer: Legenda Warna + TTD Kepala Sekolah */}
           <div className="mt-6 flex items-start justify-between gap-6">
-            <div className="space-y-1.5 text-[10px] text-slate-600">
+            <div className="space-y-1.5 text-[10px] text-slate-600 min-w-0 flex-1">
               <div className="font-semibold text-slate-700">Keterangan Warna Persentase:</div>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                 {[
                   { label: '100%', hex: persenColors.perfect },
                   { label: '< 100%', hex: persenColors.good },
                   { label: '< 90%', hex: persenColors.warn },
                   { label: '< 80%', hex: persenColors.danger },
                 ].map((item) => (
-                  <span key={item.label} className="inline-flex items-center gap-1">
+                  <span
+                    key={item.label}
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
                     <span
-                      className="inline-block h-2.5 w-2.5 rounded-xs"
+                      className="inline-block h-2.5 w-2.5 rounded-xs shrink-0"
                       style={{ backgroundColor: item.hex }}
                     />
-                    {item.label}
+                    <span>{item.label}</span>
                   </span>
                 ))}
               </div>
@@ -2100,6 +2109,9 @@ export const RekapView: React.FC<RekapViewProps> = ({
                 {includePiket
                   ? '*Jam Efektif & Persentase mencakup jam mengajar + jam piket.'
                   : 'Jam Efektif & Persentase hanya menghitung jam mengajar (tanpa piket).'}
+              </div>
+              <div className="text-slate-400">
+                Tanda (-) pada tabel berarti tidak ada jam pada kategori tersebut.
               </div>
             </div>
 
@@ -2130,6 +2142,29 @@ export const RekapView: React.FC<RekapViewProps> = ({
               ) : (
                 <div className="text-slate-500">( ........................................ )</div>
               )}
+            </div>
+          </div>
+
+          {/* Footer Validasi Dokumen */}
+          <div className="mt-5 pt-2.5 border-t border-slate-200 flex items-center justify-between gap-4 text-[9.5px] text-slate-500">
+            <div className="truncate">
+              {[
+                schoolProfile?.nama_sekolah?.trim() || 'Sistem Laporan KBM',
+                schoolProfile?.npsn?.trim() ? `NPSN ${schoolProfile.npsn.trim()}` : '',
+                schoolProfile?.website?.trim() || schoolProfile?.email?.trim() || '',
+              ]
+                .filter(Boolean)
+                .join(' · ')}{' '}
+              — Dokumen resmi digenerate otomatis oleh Sistem Laporan KBM
+            </div>
+            <div
+              className={`font-semibold whitespace-nowrap shrink-0 ${
+                activeApproval?.status === 'disahkan' ? 'text-teal-700' : 'text-slate-500'
+              }`}
+            >
+              {activeApproval?.status === 'disahkan'
+                ? `Terverifikasi Digital · Cetak ${formatTanggalTanpaHariIndo(todayDate)} · Hal. 1/1`
+                : `Cetak ${formatTanggalTanpaHariIndo(todayDate)} · Hal. 1/1`}
             </div>
           </div>
         </div>
