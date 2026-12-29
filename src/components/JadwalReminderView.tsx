@@ -9,6 +9,7 @@ import {
   ChevronUp,
   Clock,
   Copy,
+  FileText,
   ImageDown,
   RefreshCw,
   RotateCcw,
@@ -27,6 +28,7 @@ import {
 import {
   buildEffectiveScheduleMatrix,
   DEFAULT_JAM_LIST,
+  exportJadwalPerKelasPdf,
   loadJadwalPrintMeta,
   saveJadwalPrintMeta,
   SCHOOL_DAYS,
@@ -151,6 +153,7 @@ export const JadwalReminderView: React.FC<JadwalReminderViewProps> = ({
     () => wahaSettings.groups[0]?.chatId || ''
   );
   const [sendingManual, setSendingManual] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
   const [copiedCaption, setCopiedCaption] = useState(false);
 
   // Opsi A: Storage cache & Cron settings
@@ -280,6 +283,24 @@ export const JadwalReminderView: React.FC<JadwalReminderViewProps> = ({
     const filename = `jadwal-${HARI_NAMES[activeHari].toLowerCase()}-${suffix}.jpg`;
     triggerDownloadDataUrl(previewDataUrl, filename);
     toastSuccess(`Berhasil mengunduh ${filename}`);
+  };
+
+  const handleExportPerKelasPdf = async () => {
+    if (exportingPdf || matrix.regulerClasses.length === 0) return;
+    setExportingPdf(true);
+    try {
+      await exportJadwalPerKelasPdf({
+        matrix,
+        schoolProfile,
+        meta,
+        printDate: todayDate,
+      });
+      toastSuccess(`PDF jadwal per kelas (${matrix.regulerClasses.length} halaman) berhasil diunduh.`);
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : 'Gagal membuat PDF jadwal per kelas.');
+    } finally {
+      setExportingPdf(false);
+    }
   };
 
   const handleCopyCaption = async () => {
@@ -742,6 +763,15 @@ SELECT cron.schedule(
                   >
                     <ImageDown className="w-3.5 h-3.5 text-teal-700" />
                     Unduh JPG
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportPerKelasPdf}
+                    disabled={exportingPdf || matrix.regulerClasses.length === 0}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 px-3.5 py-2 text-xs font-semibold transition-colors disabled:opacity-50 min-h-[36px]"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-slate-700" />
+                    {exportingPdf ? 'Membuat PDF...' : 'PDF per Kelas'}
                   </button>
                   <button
                     type="button"

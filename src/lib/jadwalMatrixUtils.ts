@@ -1131,3 +1131,364 @@ export async function exportJadwalMatrixPdf(params: {
   }
   doc.save(`jadwal-pelajaran_${matrix.asOfDate}.pdf`);
 }
+
+/**
+ * Ekspor PDF siap cetak per kelas (1 halaman A4 Landscape per kelas)
+ * TANPA kode guru (KG) & TANPA kode mapel (KP): langsung menampilkan
+ * nama mata pelajaran tebal & nama lengkap guru, berwarna per guru.
+ */
+export async function exportJadwalPerKelasPdf(params: {
+  matrix: EffectiveScheduleMatrix;
+  schoolProfile?: SchoolProfile;
+  meta: JadwalPrintMeta;
+  printDate: string;
+  includeDays?: number[];
+}): Promise<void> {
+  const {
+    matrix,
+    schoolProfile,
+    meta,
+    printDate,
+    includeDays = [...SCHOOL_DAYS],
+  } = params;
+
+  const classes = matrix.regulerClasses;
+  if (classes.length === 0) {
+    throw new Error('Belum ada kelas reguler aktif untuk dicetak.');
+  }
+
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const pageW = 297;
+  const pageH = 210;
+  const marginX = 10;
+  const usableW = pageW - marginX * 2; // 277 mm
+
+  const logoDataUrl = schoolProfile?.logo_url
+    ? await loadLogoAsDataUrlSafe(schoolProfile.logo_url)
+    : null;
+
+  // Lookup jam pelajaran
+  const jamMap = new Map<number, { seninSabtu: string; ahad: string }>();
+  for (const jr of meta.jamList) {
+    const num = Number(jr.jam);
+    if (Number.isFinite(num)) {
+      jamMap.set(num, {
+        seninSabtu: jr.seninSabtu.trim(),
+        ahad: jr.ahad.trim(),
+      });
+    }
+  }
+
+  let sameTimeAllDays = true;
+  for (let j = 1; j <= matrix.maxJam; j++) {
+    const row = jamMap.get(j);
+    if (row && row.seninSabtu && row.ahad && row.seninSabtu !== row.ahad) {
+      sameTimeAllDays = false;
+      break;
+    }
+  }
+
+  const jamColW = 10;
+  const pukulSingleW = 23;
+  const pukulDualW = 21;
+  const fixedW = sameTimeAllDays ? jamColW + pukulSingleW : jamColW + pukulDualW * 2;
+  const dayColW = (usableW - fixedW) / includeDays.length;
+
+  const totalPages = classes.length;
+  const kotaTtd = schoolProfile?.kota?.trim() || '';
+  const tanggalTtd = formatTanggalTanpaHariIndo(printDate);
+  const kepsek = schoolProfile?.kepala_sekolah?.trim() || '';
+
+  classes.forEach((kelasObj, pageIdx) => {
+    if (pageIdx > 0) {
+      doc.addPage('a4', 'landscape');
+    }
+
+    // ========================
+    // KOP SEKOLAH
+    // ========================
+    let y = 9;
+    if (logoDataUrl) {
+      try {
+        doc.addImage(logoDataUrl, 'PNG', marginX + 1, y, 16, 16, undefined, 'FAST');
+      } catch {
+        // skip logo
+      }
+    }
+
+    const centerX = pageW / 2;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.setTextColor(15, 23, 42);
+    doc.text((meta.judul.trim() || 'JADWAL PELAJARAN').toUpperCase(), centerX, y + 4.5, {
+      align: 'center',
+    });
+
+    if (schoolProfile?.nama_sekolah?.trim()) {
+      doc.setFontSize(13);
+      doc.setTextColor(15, 118, 110);
+      doc.text(schoolProfile.nama_sekolah.trim().toUpperCase(), centerX, y + 10, {
+        align: 'center',
+      });
+    }
+
+    const subParts = [
+      schoolProfile?.tahun_ajaran?.trim() ? `Tahun Ajaran ${schoolProfile.tahun_ajaran.trim()}` : '',
+      `Berlaku per ${formatTanggalTanpaHariIndo(matrix.asOfDate)}`,
+    ].filter(Boolean);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(71, 85, 105);
+    doc.text(subParts.join('  ·  '), centerX, y + 14.3, { align: 'center' });
+
+    if (schoolProfile?.alamat?.trim()) {
+      doc.setFontSize(6.8);
+      doc.text(schoolProfile.alamat.trim(), centerX, y + 17.8, {
+        align: 'center',
+        maxWidth: usableW - 44,
+      });
+    }
+
+    y += 20;
+    doc.setDrawColor(15, 118, 110);
+    doc.setLineWidth(0.7);
+    doc.line(marginX, y, pageW - marginX, y);
+    y += 3.5;
+
+    // ========================
+    // BANNER NAMA KELAS BESAR
+    // ========================
+    const bannerH = 11;
+    doc.setFillColor(15, 118, 110);
+    doc.roundedRect(marginX, y, usableW, bannerH, 2, 2, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13.5);
+    doc.setTextColor(255, 255, 255);
+    doc.text(`KELAS ${kelasObj.nama.toUpperCase()}`, centerX, y + 7.2, { align: 'center' });
+    y += bannerH + 3.5;
+
+    // Hitung tinggi baris dinamis agar pas memenuhi halaman (menyisakan ruang footer ~31mm)
+    const tableHeadH = 9.5;
+    const footerReserve = 32;
+    const availTableH = pageH - y - footerReserve - tableHeadH;
+    const rowH = Math.max(12.5, Math.min(18.5, availTableH / Math.max(1, matrix.maxJam)));
+
+    // Header & Body Data
+    const headRow = sameTimeAllDays
+      ? ['Jam', 'Pukul', ...includeDays.map((d) => HARI_NAMES[d].toUpperCase())]
+      : [
+          'Jam',
+          'Sen–Sab',
+          'Ahad',
+          ...includeDays.map((d) => HARI_NAMES[d].toUpperCase()),
+        ];
+
+    const bodyRows: string[][] = [];
+    for (let jam = 1; jam <= matrix.maxJam; jam++) {
+      const timeInfo = jamMap.get(jam);
+      const timeCols = sameTimeAllDays
+        ? [timeInfo?.seninSabtu || timeInfo?.ahad || '—']
+        : [timeInfo?.seninSabtu || '—', timeInfo?.ahad || '—'];
+      bodyRows.push([String(jam), ...timeCols, ...includeDays.map(() => '')]);
+    }
+
+    const dayColStartIdx = sameTimeAllDays ? 2 : 3;
+    const colStyles: { [key: string]: Partial<Styles> } = {
+      0: { cellWidth: jamColW, halign: 'center', fontStyle: 'bold', fontSize: 9.5 },
+    };
+    if (sameTimeAllDays) {
+      colStyles[1] = { cellWidth: pukulSingleW, halign: 'center', fontSize: 7.5 };
+    } else {
+      colStyles[1] = { cellWidth: pukulDualW, halign: 'center', fontSize: 7.2 };
+      colStyles[2] = { cellWidth: pukulDualW, halign: 'center', fontSize: 7.2 };
+    }
+    includeDays.forEach((_, i) => {
+      colStyles[dayColStartIdx + i] = { cellWidth: dayColW, halign: 'center' };
+    });
+
+    autoTable(doc, {
+      startY: y,
+      margin: { left: marginX, right: marginX },
+      head: [headRow],
+      body: bodyRows,
+      theme: 'grid',
+      styles: {
+        font: 'helvetica',
+        valign: 'middle',
+        halign: 'center',
+        lineColor: [71, 85, 105],
+        lineWidth: 0.25,
+        textColor: [15, 23, 42],
+        cellPadding: 1,
+        minCellHeight: rowH,
+      },
+      headStyles: {
+        fillColor: [153, 246, 228],
+        textColor: [15, 23, 42],
+        fontStyle: 'bold',
+        fontSize: 8.2,
+        minCellHeight: tableHeadH,
+        lineColor: [51, 65, 85],
+        lineWidth: 0.3,
+      },
+      columnStyles: colStyles,
+      didParseCell: (data) => {
+        if (data.section !== 'body') return;
+        const jam = data.row.index + 1;
+        if (data.column.index < dayColStartIdx) {
+          data.cell.styles.fillColor = jam % 2 === 0 ? [248, 250, 252] : [255, 255, 255];
+          if (data.column.index >= 1) {
+            data.cell.styles.textColor = [51, 65, 85];
+          }
+          return;
+        }
+        const dayIdx = data.column.index - dayColStartIdx;
+        const hari = includeDays[dayIdx];
+        const cell = matrix.cells.get(`${hari}|${jam}|${kelasObj.id}`);
+        if (!cell || cell.kind === 'empty') {
+          data.cell.styles.fillColor = [255, 255, 255];
+          return;
+        }
+        if (cell.kind === 'p2atq') {
+          data.cell.styles.fillColor = [236, 253, 245];
+          return;
+        }
+        if (cell.hasConflict) {
+          data.cell.styles.fillColor = [254, 202, 202];
+          return;
+        }
+        data.cell.styles.fillColor = hexToRgb(cell.bgHex);
+      },
+      didDrawCell: (data) => {
+        if (data.section !== 'body' || data.column.index < dayColStartIdx) return;
+        const jam = data.row.index + 1;
+        const dayIdx = data.column.index - dayColStartIdx;
+        const hari = includeDays[dayIdx];
+        const cell = matrix.cells.get(`${hari}|${jam}|${kelasObj.id}`);
+        const { x, y: cy, width, height } = data.cell;
+        const cx = x + width / 2;
+
+        if (!cell || cell.kind === 'empty') {
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(8.5);
+          doc.setTextColor(203, 213, 225);
+          doc.text('—', cx, cy + height / 2 + 1, { align: 'center' });
+          return;
+        }
+
+        if (cell.kind === 'p2atq') {
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(10);
+          doc.setTextColor(15, 118, 110);
+          doc.text('P2ATQ', cx, cy + height / 2 + 1.2, { align: 'center' });
+          return;
+        }
+
+        const textRgb = cell.hasConflict ? ([127, 29, 29] as [number, number, number]) : hexToRgb(cell.textHex);
+        const maxTextW = width - 3;
+
+        // Nama Mapel tebal
+        doc.setFont('helvetica', 'bold');
+        const mapelFontSize = width >= 38 ? 8.6 : 7.8;
+        doc.setFontSize(mapelFontSize);
+        doc.setTextColor(textRgb[0], textRgb[1], textRgb[2]);
+        const mapelLines = doc.splitTextToSize(cell.mapel || '-', maxTextW).slice(0, 1) as string[];
+
+        // Nama Guru lengkap (tanpa kode guru)
+        doc.setFont('helvetica', 'normal');
+        const guruFontSize = width >= 38 ? 6.8 : 6.2;
+        doc.setFontSize(guruFontSize);
+        const guruRaw = (cell.guru_nama || '').trim();
+        const guruLines = guruRaw
+          ? (doc.splitTextToSize(guruRaw, maxTextW).slice(0, 2) as string[])
+          : [];
+
+        const mapelLineH = mapelFontSize * 0.42;
+        const guruLineH = guruFontSize * 0.44;
+        const gap = guruLines.length > 0 ? 1.5 : 0;
+        const totalBlockH = mapelLineH + gap + guruLines.length * guruLineH;
+        const startTextY = cy + (height - totalBlockH) / 2 + mapelLineH * 0.78;
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(mapelFontSize);
+        doc.setTextColor(textRgb[0], textRgb[1], textRgb[2]);
+        doc.text(mapelLines[0] || '-', cx, startTextY, { align: 'center' });
+
+        if (guruLines.length > 0) {
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(guruFontSize);
+          guruLines.forEach((line, li) => {
+            doc.text(line, cx, startTextY + gap + mapelLineH * 0.45 + (li + 0.6) * guruLineH, {
+              align: 'center',
+            });
+          });
+        }
+      },
+    });
+
+    const tableEndY =
+      (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? y + 120;
+    const footY = Math.min(pageH - 25, tableEndY + 5);
+
+    // Catatan kiri (opsional dari Info Cetak)
+    if (meta.catatan.trim()) {
+      const lines = meta.catatan
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .slice(0, 4);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.2);
+      doc.setTextColor(51, 65, 85);
+      doc.text('Catatan:', marginX, footY);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.6);
+      lines.forEach((line, i) => {
+        doc.text(line, marginX, footY + 3.8 + i * 3.2, { maxWidth: 185 });
+      });
+    } else if (!sameTimeAllDays) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.6);
+      doc.setTextColor(100, 116, 139);
+      doc.text(
+        'Keterangan: Kolom "Sen–Sab" berlaku Senin sampai Sabtu; kolom "Ahad" berlaku khusus hari Ahad.',
+        marginX,
+        footY + 3.5
+      );
+    }
+
+    // TTD Kepala Sekolah kanan
+    const sigCenterX = pageW - marginX - 34;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.8);
+    doc.setTextColor(30, 41, 59);
+    doc.text(kotaTtd ? `${kotaTtd}, ${tanggalTtd}` : tanggalTtd, sigCenterX, footY, {
+      align: 'center',
+    });
+    doc.text('Kepala Sekolah,', sigCenterX, footY + 4, { align: 'center' });
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    if (kepsek) {
+      doc.text(kepsek, sigCenterX, footY + 17.5, { align: 'center', maxWidth: 68 });
+      const nw = Math.min(62, Math.max(34, doc.getTextWidth(kepsek)));
+      doc.setDrawColor(15, 23, 42);
+      doc.setLineWidth(0.25);
+      doc.line(sigCenterX - nw / 2, footY + 18.5, sigCenterX + nw / 2, footY + 18.5);
+    } else {
+      doc.setFont('helvetica', 'normal');
+      doc.text('( .............................. )', sigCenterX, footY + 17.5, { align: 'center' });
+    }
+
+    // Penomoran halaman lembut di tengah bawah
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.6);
+    doc.setTextColor(148, 163, 184);
+    doc.text(`Kelas ${kelasObj.nama}  ·  Halaman ${pageIdx + 1} dari ${totalPages}`, centerX, pageH - 4.5, {
+      align: 'center',
+    });
+  });
+
+  doc.save(`jadwal-per-kelas_${matrix.asOfDate}.pdf`);
+}
+

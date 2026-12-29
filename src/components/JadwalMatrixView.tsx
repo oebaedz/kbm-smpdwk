@@ -20,6 +20,7 @@ import {
 import {
   buildEffectiveScheduleMatrix,
   exportJadwalMatrixPdf,
+  exportJadwalPerKelasPdf,
   loadJadwalPrintMeta,
   saveJadwalPrintMeta,
   SCHOOL_DAYS,
@@ -71,6 +72,7 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
   const [asOfDate, setAsOfDate] = useState(todayDate);
   const [maxJamOverride, setMaxJamOverride] = useState<number | undefined>(undefined);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [exportingPerKelasPdf, setExportingPerKelasPdf] = useState(false);
   const [exportingJpg, setExportingJpg] = useState(false);
   const [showMetaEditor, setShowMetaEditor] = useState(false);
   const [printMeta, setPrintMeta] = useState<JadwalPrintMeta>(() => loadJadwalPrintMeta());
@@ -270,6 +272,24 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
       toastError(err instanceof Error ? err.message : 'Gagal mengekspor PDF jadwal.');
     } finally {
       setExportingPdf(false);
+    }
+  };
+
+  const handleExportPerKelasPdf = async () => {
+    if (exportingPerKelasPdf || matrix.regulerClasses.length === 0) return;
+    setExportingPerKelasPdf(true);
+    try {
+      await exportJadwalPerKelasPdf({
+        matrix,
+        schoolProfile,
+        meta: printMeta,
+        printDate: todayDate,
+      });
+      toastSuccess(`PDF jadwal per kelas (${matrix.regulerClasses.length} halaman) berhasil diunduh.`);
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : 'Gagal mengekspor PDF jadwal per kelas.');
+    } finally {
+      setExportingPerKelasPdf(false);
     }
   };
 
@@ -473,6 +493,15 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
           >
             <FileText className="w-3.5 h-3.5" />
             {exportingPdf ? 'Membuat PDF...' : 'Ekspor PDF'}
+          </button>
+          <button
+            type="button"
+            disabled={loading || exportingPerKelasPdf || matrix.regulerClasses.length === 0}
+            onClick={handleExportPerKelasPdf}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40 min-h-[38px]"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            {exportingPerKelasPdf ? 'Membuat PDF...' : 'PDF per Kelas'}
           </button>
           <button
             type="button"
