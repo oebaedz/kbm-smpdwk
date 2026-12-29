@@ -11,6 +11,8 @@ import {
   ImageDown,
   MessageSquareShare,
   Send,
+  ShieldCheck,
+  Users,
   X,
 } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -20,6 +22,10 @@ import {
   renderElementToImage,
   triggerDownloadDataUrl,
 } from '../lib/exportUtils.ts';
+import {
+  renderBeritaAcaraSummaryChartsDataUrl,
+  type BeritaAcaraClassStat,
+} from '../lib/rekapChartUtils.ts';
 import { formatJamRanges } from '../lib/rekapUtils.ts';
 import { useKbmCache } from '../lib/KbmCacheContext.tsx';
 import {
@@ -42,10 +48,106 @@ interface BeritaAcaraViewProps {
   schoolProfile: SchoolProfile;
 }
 
+type MergedBeritaSlot = BeritaAcaraSlotRow & {
+  jamStart: number;
+  jamEnd: number;
+  jamCount: number;
+};
+
 function shiftDate(dateStr: string, deltaDays: number): string {
   const [y, m, d] = dateStr.split('-').map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
   return dt.toISOString().slice(0, 10);
+}
+
+/**
+ * Mempersingkat nama guru agar badge pengganti cuti selalu ringkas (1 baris).
+ * Contoh: "Ust. Ahmad Mustafa Lutfi, S.E.Sy" -> "Ust. Ahmad M."
+ */
+function shortenGuruName(fullName: string): string {
+  const noTitle = (fullName || '').split(',')[0].trim();
+  const parts = noTitle.split(/\s+/).filter(Boolean);
+  if (parts.length <= 2) return noTitle;
+  const isHonorific = /^(ust\.?|ustz\.?|ustd\.?|ny\.?|kh\.?|hj\.?|h\.?|bpk\.?|ibu)$/i.test(
+    parts[0]
+  );
+  if (isHonorific && parts.length >= 3) {
+    return `${parts[0]} ${parts[1]} ${parts[2][0]}.`;
+  }
+  return `${parts[0]} ${parts[1][0]}.`;
+}
+
+function mergeConsecutiveSlots(rows: BeritaAcaraSlotRow[]): MergedBeritaSlot[] {
+  const sorted = [...rows].sort((a, b) => a.jam - b.jam);
+  const result: MergedBeritaSlot[] = [];
+  for (const row of sorted) {
+    const prev = result[result.length - 1];
+    const canMerge =
+      prev &&
+      prev.kelas_id === row.kelas_id &&
+      prev.jamEnd + 1 === row.jam &&
+      prev.ada_guru === row.ada_guru &&
+      Boolean(prev.is_p2atq_slot) === Boolean(row.is_p2atq_slot) &&
+      prev.guru_id === row.guru_id &&
+      prev.guru_nama === row.guru_nama &&
+      (prev.cuti_dari_guru_nama || '') === (row.cuti_dari_guru_nama || '') &&
+      prev.mapel === row.mapel &&
+      prev.status === row.status &&
+      (prev.pengganti_guru_nama || '') === (row.pengganti_guru_nama || '') &&
+      (prev.tugas || '') === (row.tugas || '') &&
+      (prev.keterangan || '') === (row.keterangan || '');
+    if (canMerge) {
+      prev.jamEnd = row.jam;
+      prev.jamCount += 1;
+    } else {
+      result.push({
+        ...row,
+        jamStart: row.jam,
+        jamEnd: row.jam,
+        jamCount: 1,
+      });
+    }
+  }
+  return result;
+}
+
+function getGradeTheme(kelasNama: string): {
+  headerBg: string;
+  border: string;
+  badgeBg: string;
+  jamPill: string;
+} {
+  const upper = kelasNama.trim().toUpperCase();
+  if (upper.startsWith('IX') || upper.startsWith('9')) {
+    return {
+      headerBg: 'bg-gradient-to-r from-indigo-700 to-violet-600 text-white',
+      border: 'border-indigo-200/90',
+      badgeBg: 'bg-white/20 text-white',
+      jamPill: 'bg-indigo-50 text-indigo-800 border-indigo-200/80',
+    };
+  }
+  if (upper.startsWith('VIII') || upper.startsWith('8')) {
+    return {
+      headerBg: 'bg-gradient-to-r from-sky-700 to-blue-600 text-white',
+      border: 'border-sky-200/90',
+      badgeBg: 'bg-white/20 text-white',
+      jamPill: 'bg-sky-50 text-sky-800 border-sky-200/80',
+    };
+  }
+  if (upper.startsWith('VII') || upper.startsWith('7')) {
+    return {
+      headerBg: 'bg-gradient-to-r from-teal-700 to-emerald-600 text-white',
+      border: 'border-teal-200/90',
+      badgeBg: 'bg-white/20 text-white',
+      jamPill: 'bg-teal-50 text-teal-800 border-teal-200/80',
+    };
+  }
+  return {
+    headerBg: 'bg-gradient-to-r from-slate-700 to-teal-700 text-white',
+    border: 'border-slate-200',
+    badgeBg: 'bg-white/20 text-white',
+    jamPill: 'bg-slate-100 text-slate-700 border-slate-200',
+  };
 }
 
 const STATUS_BADGE: Record<string, string> = {
@@ -157,6 +259,12 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
     loadBeritaAcara(tanggal);
   }, [tanggal, loadBeritaAcara]);
 
+  const isUnfilled = Boolean(
+    data && !data.is_holiday && data.semua_jam.length > 0 && data.total_terisi === 0
+  );
+  const isExportDisabled =
+    !data || data.is_holiday || data.semua_jam.length === 0 || data.total_terisi === 0;
+
   const filteredSlots = useMemo(() => {
     if (!data) return [];
     return data.semua_jam.filter((row) => {
@@ -172,21 +280,45 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
     });
   }, [data, slotFilter]);
 
+  // Kelompokkan kelas reguler tanpa baris placeholder P2ATQ, dan gabungkan jam berurutan yang identik
   const regulerClassGroups = useMemo(() => {
-    const map = new Map<string, BeritaAcaraSlotRow[]>();
+    const rawMap = new Map<string, BeritaAcaraSlotRow[]>();
+    const p2atqMap = new Map<string, number[]>();
+
     for (const row of filteredSlots) {
-      if (row.kelas_jenis === 'reguler') {
-        const list = map.get(row.kelas_nama) || [];
-        list.push(row);
-        map.set(row.kelas_nama, list);
+      if (row.kelas_jenis !== 'reguler') continue;
+      if (row.is_p2atq_slot && !row.ada_guru) {
+        const list = p2atqMap.get(row.kelas_nama) || [];
+        list.push(row.jam);
+        p2atqMap.set(row.kelas_nama, list);
+        continue;
       }
+      const list = rawMap.get(row.kelas_nama) || [];
+      list.push(row);
+      rawMap.set(row.kelas_nama, list);
     }
-    return Array.from(map.entries())
-      .sort(([a], [b]) => a.localeCompare(b, 'id', { numeric: true }))
-      .map(
-        ([kelasNama, rows]) =>
-          [kelasNama, [...rows].sort((a, b) => a.jam - b.jam)] as [string, BeritaAcaraSlotRow[]]
-      );
+
+    const allClassNames = Array.from(new Set([...rawMap.keys(), ...p2atqMap.keys()])).sort(
+      (a, b) => a.localeCompare(b, 'id', { numeric: true })
+    );
+
+    return allClassNames
+      .filter((name) => (rawMap.get(name)?.length || 0) > 0)
+      .map((kelasNama) => {
+        const rawRows = rawMap.get(kelasNama) || [];
+        const mergedRows = mergeConsecutiveSlots(rawRows);
+        const terisi = rawRows.filter((r) => r.ada_guru && r.status !== '').length;
+        const hadir = rawRows.filter((r) => r.ada_guru && r.status === 'Hadir').length;
+        const p2atqJams = p2atqMap.get(kelasNama) || [];
+        return {
+          kelasNama,
+          rawRows,
+          mergedRows,
+          terisi,
+          hadir,
+          p2atqRange: p2atqJams.length > 0 ? formatJamRanges(p2atqJams) : '',
+        };
+      });
   }, [filteredSlots]);
 
   const p2atqSlots = useMemo(() => {
@@ -199,41 +331,71 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
   }, [filteredSlots]);
 
   const mergedP2atqSlots = useMemo(() => {
-    type MergedSlot = BeritaAcaraSlotRow & { jamStart: number; jamEnd: number; jamCount: number };
-    const result: MergedSlot[] = [];
+    const map = new Map<number, BeritaAcaraSlotRow[]>();
     for (const row of p2atqSlots) {
-      const prev = result[result.length - 1];
-      const canMerge =
-        prev &&
-        prev.kelas_id === row.kelas_id &&
-        prev.jamEnd + 1 === row.jam &&
-        prev.ada_guru === row.ada_guru &&
-        Boolean(prev.is_p2atq_slot) === Boolean(row.is_p2atq_slot) &&
-        prev.guru_id === row.guru_id &&
-        prev.guru_nama === row.guru_nama &&
-        (prev.cuti_dari_guru_nama || '') === (row.cuti_dari_guru_nama || '') &&
-        prev.mapel === row.mapel &&
-        prev.status === row.status &&
-        (prev.pengganti_guru_nama || '') === (row.pengganti_guru_nama || '') &&
-        (prev.tugas || '') === (row.tugas || '') &&
-        (prev.keterangan || '') === (row.keterangan || '');
-      if (canMerge) {
-        prev.jamEnd = row.jam;
-        prev.jamCount += 1;
-      } else {
-        result.push({
-          ...row,
-          jamStart: row.jam,
-          jamEnd: row.jam,
-          jamCount: 1,
-        });
-      }
+      const list = map.get(row.kelas_id) || [];
+      list.push(row);
+      map.set(row.kelas_id, list);
     }
-    return result;
+    const merged: MergedBeritaSlot[] = [];
+    for (const rows of map.values()) {
+      merged.push(...mergeConsecutiveSlots(rows));
+    }
+    return merged.sort((a, b) => {
+      const cmp = a.kelas_nama.localeCompare(b.kelas_nama, 'id', { numeric: true });
+      return cmp !== 0 ? cmp : a.jamStart - b.jamStart;
+    });
   }, [p2atqSlots]);
 
+  // Statistik per kelas reguler (berdasarkan data penuh hari itu untuk chart)
+  const dailyClassStats = useMemo<BeritaAcaraClassStat[]>(() => {
+    if (!data) return [];
+    const map = new Map<string, { hadir: number; terisi: number }>();
+    for (const row of data.semua_jam) {
+      if (row.kelas_jenis !== 'reguler') continue;
+      if (row.is_p2atq_slot && !row.ada_guru) continue;
+      const cur = map.get(row.kelas_nama) || { hadir: 0, terisi: 0 };
+      if (row.ada_guru && row.status !== '') {
+        cur.terisi += 1;
+        if (row.status === 'Hadir') cur.hadir += 1;
+      }
+      map.set(row.kelas_nama, cur);
+    }
+    return Array.from(map.entries())
+      .sort(([a], [b]) => a.localeCompare(b, 'id', { numeric: true }))
+      .map(([kelasNama, st]) => ({ kelasNama, ...st }));
+  }, [data]);
+
+  const operationalSummary = useMemo(() => {
+    if (!data) return { digantikan: 0, denganTugas: 0, jamKosong: 0 };
+    let digantikan = 0;
+    let denganTugas = 0;
+    for (const row of data.semua_jam) {
+      if (row.ada_guru && row.status !== '' && row.status !== 'Hadir') {
+        if (row.pengganti_guru_nama) digantikan += 1;
+        if (row.tugas === 'Ya') denganTugas += 1;
+      }
+    }
+    return {
+      digantikan,
+      denganTugas,
+      jamKosong: data.total_jam_kosong,
+    };
+  }, [data]);
+
+  const chartDataUrl = useMemo(() => {
+    if (!data || data.is_holiday || data.total_terisi === 0) return '';
+    return renderBeritaAcaraSummaryChartsDataUrl({
+      statusCounts: data.status_counts,
+      totalTerisi: data.total_terisi,
+      totalHadir: data.total_hadir,
+      totalJamKosong: data.total_jam_kosong,
+      classStats: dailyClassStats,
+    });
+  }, [data, dailyClassStats]);
+
   const buildSummaryText = (): string => {
-    if (!data) return '';
+    if (!data || isExportDisabled) return '';
     const schoolPrefix = schoolProfile.nama_sekolah.trim()
       ? `*${schoolProfile.nama_sekolah.trim()}*\n`
       : '';
@@ -257,7 +419,7 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
           lines.push(`${idx + 1}. Jam ${item.jam} (${item.kelas_nama}) — Tidak ada jadwal guru`);
         } else {
           const cutiTag = item.cuti_dari_guru_nama
-            ? ` (Menggantikan ${item.cuti_dari_guru_nama} · Cuti)`
+            ? ` (Ganti cuti: ${shortenGuruName(item.cuti_dari_guru_nama)})`
             : '';
           lines.push(
             `${idx + 1}. Jam ${item.jam} (${item.kelas_nama}) · ${item.mapel} · ${item.guru_nama}${cutiTag} [${item.status}]${item.keterangan ? ` · Ket: ${item.keterangan}` : ''} · Tugas: ${item.tugas || '-'} · Pengganti: ${item.pengganti_guru_nama || '-'}`
@@ -269,6 +431,7 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
   };
 
   const handleCopyText = async () => {
+    if (isExportDisabled) return;
     const txt = buildSummaryText();
     if (!txt) return;
     try {
@@ -282,6 +445,7 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
   };
 
   const handleDownloadImage = async (format: 'png' | 'jpeg') => {
+    if (isExportDisabled) return;
     const target = exportRef.current || cardRef.current;
     if (!target || !data) return;
     setExporting(format);
@@ -300,6 +464,7 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
   };
 
   const openWaModal = async () => {
+    if (isExportDisabled) return;
     const schoolPrefix = schoolProfile.nama_sekolah.trim()
       ? `${schoolProfile.nama_sekolah.trim()}\n`
       : '';
@@ -333,6 +498,7 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
 
   const handleSendWhatsApp = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isExportDisabled) return;
     const target = exportRef.current || cardRef.current;
     if (!target || !data || !selectedGroupId || !wahaSettings) return;
     const targetGroup = wahaSettings.groups.find((g) => g.id === selectedGroupId);
@@ -426,11 +592,23 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
     }
     return (
       <span
-        className={`inline-block rounded-md border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${
+        className={`inline-block rounded-md border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
           STATUS_BADGE[row.status] || 'bg-slate-100 text-slate-700'
         }`}
       >
         {row.status}
+      </span>
+    );
+  };
+
+  const renderCutiBadge = (cutiDariGuruNama?: string | null) => {
+    if (!cutiDariGuruNama) return null;
+    return (
+      <span
+        title={`Menggantikan ${cutiDariGuruNama} (Cuti)`}
+        className="mt-0.5 inline-flex items-center rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 leading-none whitespace-nowrap max-w-full truncate"
+      >
+        Ganti cuti: {shortenGuruName(cutiDariGuruNama)}
       </span>
     );
   };
@@ -460,86 +638,169 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
     if (!data) return null;
     return (
       <div
-        className={`border-b border-teal-800 bg-teal-900 text-white ${
-          isExport ? 'px-7 py-5 rounded-t-2xl' : 'px-4 py-4 sm:px-7 sm:py-5'
+        className={`relative overflow-hidden border-b border-teal-800/80 bg-gradient-to-br from-teal-950 via-teal-900 to-emerald-800 text-white ${
+          isExport ? 'px-8 py-6 rounded-t-2xl' : 'px-4 py-4 sm:px-7 sm:py-5'
         }`}
       >
-        {hasSchoolIdentity && (
-          <div className="mb-3.5 sm:mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between border-b border-teal-800/80 pb-3.5 sm:pb-4">
-            <div className="flex items-center gap-3 min-w-0">
-              {schoolProfile.logo_url && !logoError && (
-                <div className="flex h-10 w-10 sm:h-14 sm:w-14 shrink-0 items-center justify-center rounded-xl border border-teal-700/60 bg-white p-1 sm:p-1.5">
-                  <img
-                    src={schoolProfile.logo_url}
-                    alt={schoolProfile.nama_sekolah || 'Logo Sekolah'}
-                    referrerPolicy="no-referrer"
-                    onError={() => setLogoError(true)}
-                    className="h-full w-full object-contain"
-                  />
+        {/* Aksen geometris halus tanpa backdrop-blur agar aman diekspor */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-16 -right-12 h-52 w-52 rounded-full bg-emerald-400/15"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -bottom-20 right-36 h-44 w-44 rounded-full bg-cyan-300/10"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-1 bg-gradient-to-r from-emerald-400 via-cyan-300 to-indigo-400"
+        />
+
+        <div className="relative z-10">
+          {hasSchoolIdentity && (
+            <div
+              className={
+                isExport
+                  ? 'mb-4 flex flex-row items-center justify-between gap-4 border-b border-white/15 pb-4'
+                  : 'mb-3.5 sm:mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between border-b border-white/15 pb-3.5 sm:pb-4'
+              }
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                {schoolProfile.logo_url && !logoError && (
+                  <div
+                    className={`flex shrink-0 items-center justify-center rounded-xl border border-white/30 bg-white shadow-sm ${
+                      isExport ? 'h-14 w-14 p-1.5' : 'h-10 w-10 sm:h-14 sm:w-14 p-1 sm:p-1.5'
+                    }`}
+                  >
+                    <img
+                      src={schoolProfile.logo_url}
+                      alt={schoolProfile.nama_sekolah || 'Logo Sekolah'}
+                      referrerPolicy="no-referrer"
+                      onError={() => setLogoError(true)}
+                      className="h-full w-full object-contain"
+                    />
+                  </div>
+                )}
+                <div className="min-w-0">
+                  {schoolProfile.yayasan.trim() && (
+                    <p
+                      className={`font-medium tracking-wide text-emerald-200 ${
+                        isExport ? 'text-[11px]' : 'text-[10px] sm:text-[11px]'
+                      }`}
+                    >
+                      {schoolProfile.yayasan.trim()}
+                    </p>
+                  )}
+                  <p
+                    className={`font-bold text-white leading-snug ${
+                      isExport ? 'text-xl' : 'text-sm sm:text-xl'
+                    }`}
+                  >
+                    {schoolProfile.nama_sekolah.trim() || 'Laporan KBM'}
+                  </p>
+                  {schoolMetaLine && (
+                    <p
+                      className={`mt-0.5 text-teal-100/90 leading-snug ${
+                        isExport ? 'text-xs' : 'text-[10px] sm:text-xs'
+                      }`}
+                    >
+                      {schoolMetaLine}
+                    </p>
+                  )}
+                </div>
+              </div>
+              {schoolProfile.tahun_ajaran.trim() && (
+                <div
+                  className={`inline-flex items-center rounded-lg border border-emerald-300/35 bg-emerald-500/20 font-semibold text-emerald-100 whitespace-nowrap shrink-0 ${
+                    isExport
+                      ? 'px-3 py-1.5 text-xs self-center'
+                      : 'px-2.5 py-1 text-[11px] self-start sm:px-3 sm:py-1.5 sm:text-xs sm:self-center'
+                  }`}
+                >
+                  {schoolProfile.tahun_ajaran.trim()}
                 </div>
               )}
-              <div className="min-w-0">
-                {schoolProfile.yayasan.trim() && (
-                  <p className="text-[10px] sm:text-[11px] font-medium tracking-wide text-teal-200">
-                    {schoolProfile.yayasan.trim()}
-                  </p>
-                )}
-                <p className="text-sm sm:text-xl font-bold text-white leading-snug">
-                  {schoolProfile.nama_sekolah.trim() || 'Laporan KBM'}
-                </p>
-                {schoolMetaLine && (
-                  <p className="mt-0.5 text-[10px] sm:text-xs text-teal-100/85 leading-snug">
-                    {schoolMetaLine}
-                  </p>
-                )}
-              </div>
             </div>
-            {schoolProfile.tahun_ajaran.trim() && (
-              <div className="text-[11px] sm:text-xs font-medium text-teal-200 whitespace-nowrap shrink-0">
-                {schoolProfile.tahun_ajaran.trim()}
+          )}
+
+          <div
+            className={
+              isExport
+                ? 'flex items-center justify-between gap-4'
+                : 'flex items-center justify-between gap-3 sm:gap-4'
+            }
+          >
+            <div className="min-w-0">
+              <p
+                className={`font-semibold uppercase tracking-wider text-emerald-200 ${
+                  isExport ? 'text-xs' : 'text-[10px] sm:text-xs'
+                }`}
+              >
+                Berita Acara Kehadiran Harian
+                {!hasSchoolIdentity && schoolProfile.tahun_ajaran.trim()
+                  ? ` · ${schoolProfile.tahun_ajaran.trim()}`
+                  : ''}
+              </p>
+              <h2
+                className={`mt-1 font-extrabold text-white leading-snug ${
+                  isExport ? 'text-2xl' : 'text-base sm:text-2xl'
+                }`}
+              >
+                {formatTanggalIndo(data.tanggal)}
+              </h2>
+            </div>
+
+            {!data.is_holiday && !isUnfilled && (
+              <div
+                className={`shrink-0 rounded-2xl border border-white/20 bg-white/10 text-right ${
+                  isExport ? 'px-5 py-2.5' : 'px-3 py-1.5 sm:px-5 sm:py-2.5'
+                }`}
+              >
+                <div
+                  className={`font-extrabold tracking-tight tabular-nums text-white font-mono leading-none ${
+                    isExport ? 'text-4xl' : 'text-2xl sm:text-4xl'
+                  }`}
+                >
+                  {data.total_terisi > 0 ? formatPersenIndo(data.persentase) : '—'}
+                </div>
+                <div
+                  className={`mt-1 text-emerald-100 tabular-nums whitespace-nowrap ${
+                    isExport ? 'text-xs' : 'text-[10px] sm:text-xs'
+                  }`}
+                >
+                  {data.total_hadir}/{data.total_terisi} jam hadir (tanpa piket)
+                </div>
               </div>
             )}
           </div>
-        )}
-
-        <div
-          className={
-            isExport
-              ? 'flex items-end justify-between gap-4'
-              : 'flex items-end justify-between gap-3 sm:gap-4'
-          }
-        >
-          <div className="min-w-0">
-            <p className="text-[11px] sm:text-xs font-medium tracking-wide text-teal-200">
-              Laporan KBM · Berita Acara Harian
-              {!hasSchoolIdentity && schoolProfile.tahun_ajaran.trim()
-                ? ` · ${schoolProfile.tahun_ajaran.trim()}`
-                : ''}
-            </p>
-            <h2
-              className={`mt-1 font-bold text-white leading-snug ${
-                isExport ? 'text-2xl' : 'text-base sm:text-2xl'
-              }`}
-            >
-              {formatTanggalIndo(data.tanggal)}
-            </h2>
-          </div>
-
-          {!data.is_holiday && (
-            <div className="text-right shrink-0">
-              <div
-                className={`font-bold tracking-tight tabular-nums text-white font-mono ${
-                  isExport ? 'text-4xl' : 'text-2xl sm:text-4xl'
-                }`}
-              >
-                {data.total_terisi > 0 ? formatPersenIndo(data.persentase) : '—'}
-              </div>
-              <div className="mt-0.5 text-[10px] sm:text-xs text-teal-200 tabular-nums whitespace-nowrap">
-                {data.total_hadir}/{data.total_terisi} jam hadir (tanpa piket)
-              </div>
-            </div>
-          )}
         </div>
+      </div>
+    );
+  };
+
+  const renderBeritaAcaraFooter = (isExport: boolean) => {
+    if (!data) return null;
+    return (
+      <div
+        className={`border-t border-slate-200 bg-gradient-to-r from-slate-50 via-white to-teal-50/50 text-slate-600 ${
+          isExport
+            ? 'px-8 py-3 rounded-b-2xl flex items-center justify-between gap-4 text-xs'
+            : 'px-4 py-2.5 sm:px-7 sm:py-3 flex flex-wrap items-center justify-between gap-2 text-[11px] sm:text-xs'
+        }`}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <ShieldCheck className="w-4 h-4 text-teal-700 shrink-0" />
+          <span className="truncate">
+            <strong className="text-slate-800">
+              {schoolProfile.nama_sekolah.trim() || 'Laporan KBM'}
+            </strong>
+            {schoolProfile.npsn.trim() ? ` · NPSN ${schoolProfile.npsn.trim()}` : ''}
+            {schoolProfile.tahun_ajaran.trim() ? ` · ${schoolProfile.tahun_ajaran.trim()}` : ''}
+          </span>
+        </div>
+        <span className="text-slate-500 whitespace-nowrap shrink-0">
+          Dokumen resmi laporan harian · Sistem Laporan KBM
+        </span>
       </div>
     );
   };
@@ -601,44 +862,50 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
       {/* Action & Filter Bar */}
       {data && !data.is_holiday && (
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 sm:gap-3">
-          <div className="relative min-w-0">
-            <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl overflow-x-auto pr-6 sm:pr-1">
-              {(
-                [
-                  { id: 'all', label: `Semua (${data.semua_jam.length})` },
-                  {
-                    id: 'absent_or_empty',
-                    label: `Absen/Kosong (${data.tidak_hadir.length + data.total_jam_kosong})`,
-                  },
-                  { id: 'reguler', label: 'Reguler' },
-                  { id: 'P2ATQ', label: 'P2ATQ' },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setSlotFilter(tab.id)}
-                  className={`px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[36px] ${
-                    slotFilter === tab.id
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
+          {!isUnfilled ? (
+            <div className="relative min-w-0">
+              <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl overflow-x-auto pr-6 sm:pr-1">
+                {(
+                  [
+                    { id: 'all', label: `Semua (${data.semua_jam.length})` },
+                    {
+                      id: 'absent_or_empty',
+                      label: `Absen/Kosong (${data.tidak_hadir.length + data.total_jam_kosong})`,
+                    },
+                    { id: 'reguler', label: 'Reguler' },
+                    { id: 'P2ATQ', label: 'P2ATQ' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setSlotFilter(tab.id)}
+                    className={`px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[36px] ${
+                      slotFilter === tab.id
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+              <div className="pointer-events-none sm:hidden absolute inset-y-0 right-0 w-6 rounded-r-xl bg-gradient-to-l from-slate-200/90 to-transparent" />
             </div>
-            <div className="pointer-events-none sm:hidden absolute inset-y-0 right-0 w-6 rounded-r-xl bg-gradient-to-l from-slate-200/90 to-transparent" />
-          </div>
+          ) : (
+            <div className="text-xs text-slate-500">
+              Ekspor dan kirim WhatsApp aktif setelah absensi diisi.
+            </div>
+          )}
 
           <div className="flex items-center gap-2 self-end sm:self-auto">
             <button
               type="button"
-              disabled={!!exporting}
+              disabled={isExportDisabled || !!exporting}
               onClick={() => handleDownloadImage('jpeg')}
-              title="Unduh JPEG"
+              title={isExportDisabled ? 'Isi absensi terlebih dahulu untuk mengekspor' : 'Unduh JPEG'}
               aria-label="Unduh JPEG"
-              className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 sm:px-3.5 py-2 text-xs sm:text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 min-h-[40px] sm:min-h-[44px] min-w-[42px] whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 sm:px-3.5 py-2 text-xs sm:text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed min-h-[40px] sm:min-h-[44px] min-w-[42px] whitespace-nowrap"
             >
               <ImageDown className="w-4 h-4 text-slate-700 shrink-0" />
               <span className="hidden sm:inline">
@@ -647,10 +914,11 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
             </button>
             <button
               type="button"
+              disabled={isExportDisabled}
               onClick={handleCopyText}
-              title="Salin Teks"
+              title={isExportDisabled ? 'Isi absensi terlebih dahulu untuk menyalin' : 'Salin Teks'}
               aria-label="Salin Teks"
-              className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 sm:px-3.5 py-2 text-xs sm:text-sm font-medium text-slate-700 hover:bg-slate-50 min-h-[40px] sm:min-h-[44px] min-w-[42px] whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 sm:px-3.5 py-2 text-xs sm:text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed min-h-[40px] sm:min-h-[44px] min-w-[42px] whitespace-nowrap"
             >
               {copied ? (
                 <Check className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -663,10 +931,11 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
             {user && (
               <button
                 type="button"
+                disabled={isExportDisabled}
                 onClick={openWaModal}
-                title="Kirim ke WhatsApp"
+                title={isExportDisabled ? 'Isi absensi terlebih dahulu untuk mengirim WA' : 'Kirim ke WhatsApp'}
                 aria-label="Kirim ke WhatsApp"
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-teal-700 px-3 sm:px-4 py-2 text-xs sm:text-sm font-medium text-white hover:bg-teal-800 min-h-[40px] sm:min-h-[44px] min-w-[42px] whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-teal-700 px-3 sm:px-4 py-2 text-xs sm:text-sm font-medium text-white hover:bg-teal-800 disabled:opacity-50 disabled:cursor-not-allowed min-h-[40px] sm:min-h-[44px] min-w-[42px] whitespace-nowrap"
               >
                 <MessageSquareShare className="w-4 h-4 shrink-0" />
                 <span className="hidden sm:inline">Kirim ke WhatsApp</span>
@@ -704,8 +973,7 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
 
       {!loading && data && (
         <>
-          <div ref={cardRef} className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
-            {/* Dark Teal Header */}
+          <div ref={cardRef} className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-xs">
             {renderBeritaAcaraHeader(false)}
 
             {data.is_holiday ? (
@@ -740,69 +1008,93 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                   </Link>
                 )}
               </div>
+            ) : isUnfilled ? (
+              <div className="px-6 py-14 text-center bg-gradient-to-b from-slate-50/70 to-white">
+                <div className="mx-auto mb-3.5 flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-200 bg-amber-50 text-amber-600">
+                  <ClipboardList className="w-7 h-7" />
+                </div>
+                <p className="text-base font-semibold text-slate-800">
+                  Belum ada absensi KBM yang diisi
+                </p>
+                <p className="mt-1.5 text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
+                  Berita Acara untuk {formatTanggalIndo(data.tanggal)} akan otomatis tampil setelah kehadiran guru dicatat.
+                </p>
+                {user && (
+                  <Link
+                    to={`/input-harian?tanggal=${data.tanggal}`}
+                    className="mt-5 inline-flex items-center justify-center rounded-xl bg-teal-700 hover:bg-teal-800 text-white px-4 py-2.5 text-xs sm:text-sm font-semibold min-h-[40px]"
+                  >
+                    Isi Input Harian
+                  </Link>
+                )}
+              </div>
             ) : (
               <div className="p-4 sm:p-7 space-y-5 sm:space-y-6">
-                {/* Empty State Banner jika jadwal ada tapi belum ada absensi terisi */}
-                {data.total_terisi === 0 && (
-                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3.5">
-                    <div className="flex items-start gap-2.5">
-                      <ClipboardList className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-                      <div>
-                        <p className="text-xs sm:text-sm font-semibold text-amber-900">
-                          Belum ada absensi KBM yang diisi
-                        </p>
-                        <p className="text-[11px] sm:text-xs text-amber-800 mt-0.5">
-                          Daftar jadwal hari ini sudah tersedia, tetapi kehadiran guru belum dicatat pada {formatTanggalIndo(data.tanggal)}.
-                        </p>
-                      </div>
+                {/* Daily 3-Card Visual Chart Strip */}
+                {chartDataUrl && (
+                  <div className="space-y-2.5">
+                    <div className="overflow-x-auto">
+                      <img
+                        src={chartDataUrl}
+                        alt="Ringkasan Visual Berita Acara Harian"
+                        className="w-full min-w-[680px] sm:min-w-0 h-auto block rounded-xl"
+                      />
                     </div>
-                    {user && (
-                      <Link
-                        to={`/input-harian?tanggal=${data.tanggal}`}
-                        className="inline-flex items-center justify-center rounded-xl bg-amber-600 hover:bg-amber-700 text-white px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0 min-h-[38px]"
-                      >
-                        Isi Input Harian
-                      </Link>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] sm:text-xs">
+                      <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-slate-700">
+                        Jam tanpa guru:
+                        <strong className="font-mono tabular-nums text-slate-900">
+                          {operationalSummary.jamKosong === 0 ? '-' : operationalSummary.jamKosong}
+                        </strong>
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200/80 bg-indigo-50/70 px-2.5 py-1 text-indigo-800">
+                        Jam digantikan:
+                        <strong className="font-mono tabular-nums">
+                          {operationalSummary.digantikan === 0 ? '-' : operationalSummary.digantikan}
+                        </strong>
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200/80 bg-teal-50/70 px-2.5 py-1 text-teal-800">
+                        Tugas diberikan:
+                        <strong className="font-mono tabular-nums">
+                          {operationalSummary.denganTugas === 0 ? '-' : operationalSummary.denganTugas}
+                        </strong>
+                      </span>
+                    </div>
                   </div>
                 )}
 
-                {/* Breakdown Strip */}
-                <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5 sm:gap-3 border-b border-slate-100 pb-4 sm:pb-5">
-                  {[
-                    { label: 'Hadir', value: data.status_counts.Hadir, cls: 'text-emerald-700' },
-                    { label: 'Izin', value: data.status_counts.Izin, cls: 'text-sky-700' },
-                    { label: 'Sakit', value: data.status_counts.Sakit, cls: 'text-amber-700' },
-                    { label: 'Alpha', value: data.status_counts.Alpha, cls: 'text-rose-700' },
-                    { label: 'Cuti', value: data.status_counts.Cuti, cls: 'text-indigo-700' },
-                    { label: 'Tanpa Guru', value: data.total_jam_kosong, cls: 'text-slate-600' },
-                  ].map((stat) => (
-                    <div key={stat.label}>
-                      <div className="text-[11px] sm:text-xs text-slate-500">{stat.label}</div>
-                      <div className={`mt-0.5 text-lg sm:text-2xl font-bold tabular-nums font-mono ${stat.cls}`}>
-                        {stat.value}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
                 {/* Guru Piket */}
                 {uniquePiketTeachers.length > 0 && (
-                  <div className="border-b border-slate-100 pb-4 sm:pb-5">
-                    <h3 className="text-[11px] sm:text-xs font-semibold text-slate-500 mb-2">
-                      Petugas Guru Piket{' '}
-                      <span className="font-normal text-slate-400">
-                        (tidak masuk persentase)
-                      </span>
-                    </h3>
-                    <div className="flex flex-wrap gap-x-5 gap-y-1.5 text-xs sm:text-sm text-slate-800">
+                  <div className="rounded-xl border border-teal-200/80 bg-gradient-to-r from-teal-50/90 via-cyan-50/50 to-white px-4 py-3">
+                    <div className="flex items-center gap-2 mb-2">
+                      <Users className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                      <h3 className="text-[11px] sm:text-xs font-semibold text-teal-900">
+                        Petugas Guru Piket{' '}
+                        <span className="font-normal text-teal-700/80">
+                          (tidak masuk persentase)
+                        </span>
+                      </h3>
+                    </div>
+                    <div className="flex flex-wrap gap-2 text-xs">
                       {uniquePiketTeachers.map((p, idx) => (
-                        <div key={idx} className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                          <span className="font-medium">{p.nama}</span>
-                          <span className="text-slate-400">·</span>
-                          <span className="text-[11px] sm:text-xs text-slate-500 tabular-nums">{p.range}</span>
-                          <span className="text-slate-400">·</span>
-                          <span className="text-[11px] sm:text-xs font-medium text-teal-700">{p.status}</span>
+                        <div
+                          key={idx}
+                          className="inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-teal-200/80 bg-white px-2.5 py-1 text-slate-800 shadow-2xs"
+                        >
+                          <span className="font-semibold">{p.nama}</span>
+                          <span className="text-slate-300">·</span>
+                          <span className="text-[11px] text-slate-500 tabular-nums">{p.range}</span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                              p.status === 'Hadir'
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : p.status === 'Belum diisi'
+                                ? 'bg-slate-100 text-slate-500'
+                                : 'bg-amber-50 text-amber-800'
+                            }`}
+                          >
+                            {p.status}
+                          </span>
                         </div>
                       ))}
                     </div>
@@ -842,236 +1134,219 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                   )
                 ) : (
                   <div className="space-y-5 sm:space-y-6">
-                    {/* Masing-masing Kelas Reguler dalam tabel terpisah */}
+                    {/* Masing-masing Kelas Reguler (tanpa baris P2ATQ, jam berurutan digabung) */}
                     {regulerClassGroups.length > 0 && (
                       <div className="space-y-3">
-                        <h3 className="text-xs sm:text-sm font-semibold text-slate-900">
-                          Kelas Reguler ({regulerClassGroups.length} kelas)
-                        </h3>
-                        <div className="grid grid-cols-1 xl:grid-cols-2 gap-3 sm:gap-4">
-                          {regulerClassGroups.map(([kelasNama, classRows]) => (
-                            <div
-                              key={kelasNama}
-                              className="rounded-xl border border-slate-200 overflow-hidden bg-white"
-                            >
-                              <div className="bg-slate-50 border-b border-slate-200 px-3 sm:px-3.5 py-2 flex items-center justify-between">
-                                <span className="font-mono text-xs font-semibold text-slate-900">
-                                  Kelas {kelasNama}
-                                </span>
-                                <span className="text-[11px] text-slate-500 tabular-nums">
-                                  {classRows.length} jam
-                                </span>
-                              </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h3 className="text-xs sm:text-sm font-bold text-slate-900">
+                            Kelas Reguler ({regulerClassGroups.length} kelas)
+                          </h3>
+                          <span className="text-[11px] text-slate-500">
+                            Jam berurutan dengan guru & status sama digabung otomatis
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 xl:grid-cols-2 gap-3 sm:gap-4 items-start">
+                          {regulerClassGroups.map((group) => {
+                            const theme = getGradeTheme(group.kelasNama);
+                            const classPct =
+                              group.terisi > 0 ? Math.round((group.hadir / group.terisi) * 100) : null;
+                            return (
+                              <div
+                                key={group.kelasNama}
+                                className={`rounded-xl border ${theme.border} overflow-hidden bg-white shadow-2xs`}
+                              >
+                                <div className={`${theme.headerBg} px-3.5 py-2 flex items-center justify-between gap-2`}>
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span className="font-mono text-xs font-bold tracking-wide">
+                                      Kelas {group.kelasNama}
+                                    </span>
+                                    {group.p2atqRange && (
+                                      <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap ${theme.badgeBg}`}>
+                                        P2ATQ: Jam {group.p2atqRange}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span className={`rounded-md px-2 py-0.5 text-[11px] font-semibold font-mono tabular-nums whitespace-nowrap ${theme.badgeBg}`}>
+                                    {classPct !== null ? `${group.hadir}/${group.terisi} · ${classPct}%` : `${group.rawRows.length} jam`}
+                                  </span>
+                                </div>
 
-                              {/* Mobile Compact Card List (tanpa scroll horizontal) */}
-                              <div className="sm:hidden divide-y divide-slate-100">
-                                {classRows.map((row) => {
-                                  const isP2atqSlot = Boolean(row.is_p2atq_slot && !row.ada_guru);
-                                  const isEmptySlot = !row.ada_guru && !isP2atqSlot;
-                                  const isAbsent =
-                                    row.ada_guru && row.status !== '' && row.status !== 'Hadir';
-                                  const reasonText = renderKeteranganReason(row);
-                                  const showExtraLine =
-                                    reasonText !== '—' ||
-                                    Boolean(row.tugas || row.pengganti_guru_nama);
+                                {/* Mobile Compact Card List */}
+                                <div className="sm:hidden divide-y divide-slate-100">
+                                  {group.mergedRows.map((row) => {
+                                    const isEmptySlot = !row.ada_guru;
+                                    const isAbsent =
+                                      row.ada_guru && row.status !== '' && row.status !== 'Hadir';
+                                    const reasonText = renderKeteranganReason(row);
+                                    const showExtraLine =
+                                      reasonText !== '—' ||
+                                      Boolean(row.tugas || row.pengganti_guru_nama);
+                                    const jamLabel =
+                                      row.jamStart === row.jamEnd
+                                        ? String(row.jamStart)
+                                        : `${row.jamStart}–${row.jamEnd}`;
 
-                                  return (
-                                    <div
-                                      key={`${row.kelas_id}-${row.jam}`}
-                                      className={`px-3 py-2.5 text-xs ${
-                                        isP2atqSlot
-                                          ? 'bg-teal-50/35'
-                                          : isEmptySlot
-                                          ? 'bg-slate-50/80 text-slate-500'
-                                          : isAbsent
-                                          ? 'bg-amber-50/40'
-                                          : ''
-                                      }`}
-                                    >
-                                      <div className="flex items-start justify-between gap-2">
-                                        <div className="flex items-start gap-2 min-w-0">
-                                          <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-slate-100 font-mono text-[11px] font-semibold text-slate-700 tabular-nums">
-                                            {row.jam}
-                                          </span>
-                                          <div className="min-w-0">
-                                            {isP2atqSlot ? (
-                                              <>
-                                                <div className="text-[11px] font-semibold text-teal-800 leading-snug">
-                                                  P2ATQ
-                                                </div>
-                                                <div className="text-slate-700 leading-snug">
-                                                  Mengikuti P2ATQ
-                                                </div>
-                                              </>
-                                            ) : isEmptySlot ? (
-                                              <>
-                                                <div className="text-[11px] text-slate-400 leading-snug">
-                                                  —
-                                                </div>
-                                                <div className="italic text-slate-400 leading-snug">
-                                                  Tidak ada guru
-                                                </div>
-                                              </>
-                                            ) : (
-                                              <>
-                                                <div className="text-[11px] text-slate-500 leading-snug">
-                                                  {row.mapel}
-                                                </div>
-                                                <div className="font-medium text-slate-900 leading-snug break-words">
-                                                  {row.guru_nama}
-                                                </div>
-                                                {row.cuti_dari_guru_nama && (
-                                                  <div className="text-[10px] font-medium text-indigo-700 leading-snug">
-                                                    Menggantikan {row.cuti_dari_guru_nama} · Cuti
-                                                  </div>
-                                                )}
-                                              </>
-                                            )}
-                                          </div>
-                                        </div>
-                                        <div className="shrink-0">{renderSlotStatusBadge(row)}</div>
-                                      </div>
-
-                                      {showExtraLine && (
-                                        <div className="mt-1.5 pl-7 space-y-0.5 text-[11px] leading-snug">
-                                          {reasonText !== '—' && (
-                                            <div
-                                              className={
-                                                isAbsent
-                                                  ? 'font-medium text-slate-900'
-                                                  : isP2atqSlot
-                                                  ? 'text-teal-800'
-                                                  : 'text-slate-500'
-                                              }
-                                            >
-                                              {reasonText}
-                                            </div>
-                                          )}
-                                          {(row.tugas || row.pengganti_guru_nama) && (
-                                            <div className="text-slate-700">
-                                              {row.tugas ? `Tugas: ${row.tugas}` : ''}
-                                              {row.tugas && row.pengganti_guru_nama ? ' · ' : ''}
-                                              {row.pengganti_guru_nama ? (
+                                    return (
+                                      <div
+                                        key={`${row.kelas_id}-${row.jamStart}-${row.jamEnd}`}
+                                        className={`px-3 py-2.5 text-xs ${
+                                          isEmptySlot
+                                            ? 'bg-slate-50/80 text-slate-500'
+                                            : isAbsent
+                                            ? 'bg-amber-50/50'
+                                            : ''
+                                        }`}
+                                      >
+                                        <div className="flex items-start justify-between gap-2">
+                                          <div className="flex items-start gap-2 min-w-0">
+                                            <span className={`mt-0.5 inline-flex h-5 min-w-7 px-1 shrink-0 items-center justify-center rounded-md border font-mono text-[10px] font-bold tabular-nums ${theme.jamPill}`}>
+                                              {jamLabel}
+                                            </span>
+                                            <div className="min-w-0">
+                                              {isEmptySlot ? (
                                                 <>
-                                                  Pengganti:{' '}
-                                                  <span className="font-medium">
-                                                    {row.pengganti_guru_nama}
-                                                  </span>
-                                                </>
-                                              ) : null}
-                                            </div>
-                                          )}
-                                        </div>
-                                      )}
-                                    </div>
-                                  );
-                                })}
-                              </div>
-
-                              {/* Desktop/Tablet Table */}
-                              <div className="hidden sm:block overflow-x-auto">
-                                <table className="w-full text-left border-collapse text-[11px] sm:text-xs">
-                                  <thead>
-                                    <tr className="border-b border-slate-200 bg-slate-50/60 font-semibold text-slate-600">
-                                      <th className="py-1.5 px-2 w-9">Jam</th>
-                                      <th className="py-1.5 px-2">Mapel</th>
-                                      <th className="py-1.5 px-2">Guru</th>
-                                      <th className="py-1.5 px-2">Status</th>
-                                      <th className="py-1.5 px-2">Keterangan</th>
-                                      <th className="py-1.5 px-2">Tugas</th>
-                                      <th className="py-1.5 px-2">Pengganti</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody className="divide-y divide-slate-100">
-                                    {classRows.map((row) => {
-                                      const isP2atqSlot = Boolean(row.is_p2atq_slot && !row.ada_guru);
-                                      const isEmptySlot = !row.ada_guru && !isP2atqSlot;
-                                      const isAbsent =
-                                        row.ada_guru && row.status !== '' && row.status !== 'Hadir';
-                                      return (
-                                        <tr
-                                          key={`${row.kelas_id}-${row.jam}`}
-                                          className={
-                                            isP2atqSlot
-                                              ? 'bg-teal-50/35'
-                                              : isEmptySlot
-                                              ? 'bg-slate-50/80 text-slate-500'
-                                              : isAbsent
-                                              ? 'bg-amber-50/40'
-                                              : ''
-                                          }
-                                        >
-                                          <td className="py-1.5 px-2 font-mono tabular-nums text-slate-700 font-semibold">
-                                            {row.jam}
-                                          </td>
-                                          <td className="py-1.5 px-2 text-slate-700">
-                                            {isP2atqSlot ? (
-                                              <span className="font-semibold text-teal-800">P2ATQ</span>
-                                            ) : isEmptySlot ? (
-                                              '—'
-                                            ) : (
-                                              row.mapel
-                                            )}
-                                          </td>
-                                          <td className="py-1.5 px-2 font-medium text-slate-900">
-                                            {isP2atqSlot ? (
-                                              <span className="font-normal text-teal-700">
-                                                Mengikuti P2ATQ
-                                              </span>
-                                            ) : isEmptySlot ? (
-                                              <span className="italic font-normal text-slate-400">
-                                                Tidak ada guru
-                                              </span>
-                                            ) : (
-                                              <div>
-                                                <div>{row.guru_nama}</div>
-                                                {row.cuti_dari_guru_nama && (
-                                                  <div className="text-[10px] font-normal text-indigo-700">
-                                                    Menggantikan {row.cuti_dari_guru_nama} · Cuti
+                                                  <div className="text-[11px] text-slate-400 leading-snug">—</div>
+                                                  <div className="italic text-slate-400 leading-snug">
+                                                    Tidak ada guru
                                                   </div>
-                                                )}
+                                                </>
+                                              ) : (
+                                                <>
+                                                  <div className="text-[11px] text-slate-500 leading-snug">
+                                                    {row.mapel}
+                                                  </div>
+                                                  <div className="font-medium text-slate-900 leading-snug break-words">
+                                                    {row.guru_nama}
+                                                  </div>
+                                                  {renderCutiBadge(row.cuti_dari_guru_nama)}
+                                                </>
+                                              )}
+                                            </div>
+                                          </div>
+                                          <div className="shrink-0">{renderSlotStatusBadge(row)}</div>
+                                        </div>
+
+                                        {showExtraLine && (
+                                          <div className="mt-1.5 pl-9 space-y-0.5 text-[11px] leading-snug">
+                                            {reasonText !== '—' && (
+                                              <div className={isAbsent ? 'font-medium text-slate-900' : 'text-slate-500'}>
+                                                {reasonText}
                                               </div>
                                             )}
-                                          </td>
-                                          <td className="py-1.5 px-2">{renderSlotStatusBadge(row)}</td>
-                                          <td
-                                            className={`py-1.5 px-2 ${
-                                              isAbsent
-                                                ? 'font-medium text-slate-900'
-                                                : isP2atqSlot
-                                                ? 'text-teal-800'
-                                                : 'text-slate-500'
-                                            }`}
+                                            {(row.tugas || row.pengganti_guru_nama) && (
+                                              <div className="text-slate-700">
+                                                {row.tugas ? `Tugas: ${row.tugas}` : ''}
+                                                {row.tugas && row.pengganti_guru_nama ? ' · ' : ''}
+                                                {row.pengganti_guru_nama ? (
+                                                  <>
+                                                    Pengganti:{' '}
+                                                    <span className="font-medium">
+                                                      {row.pengganti_guru_nama}
+                                                    </span>
+                                                  </>
+                                                ) : null}
+                                              </div>
+                                            )}
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+
+                                {/* Desktop/Tablet Table */}
+                                <div className="hidden sm:block overflow-x-auto">
+                                  <table className="w-full text-left border-collapse text-[11px] sm:text-xs">
+                                    <thead>
+                                      <tr className="border-b border-slate-200 bg-slate-50/70 font-semibold text-slate-600">
+                                        <th className="py-1.5 px-2 w-12">Jam</th>
+                                        <th className="py-1.5 px-2">Mapel</th>
+                                        <th className="py-1.5 px-2">Guru</th>
+                                        <th className="py-1.5 px-2">Status</th>
+                                        <th className="py-1.5 px-2">Keterangan</th>
+                                        <th className="py-1.5 px-2">Tugas</th>
+                                        <th className="py-1.5 px-2">Pengganti</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-100">
+                                      {group.mergedRows.map((row) => {
+                                        const isEmptySlot = !row.ada_guru;
+                                        const isAbsent =
+                                          row.ada_guru && row.status !== '' && row.status !== 'Hadir';
+                                        const jamLabel =
+                                          row.jamStart === row.jamEnd
+                                            ? String(row.jamStart)
+                                            : `${row.jamStart}–${row.jamEnd}`;
+                                        return (
+                                          <tr
+                                            key={`${row.kelas_id}-${row.jamStart}-${row.jamEnd}`}
+                                            className={
+                                              isEmptySlot
+                                                ? 'bg-slate-50/80 text-slate-500'
+                                                : isAbsent
+                                                ? 'bg-amber-50/50'
+                                                : 'hover:bg-slate-50/60'
+                                            }
                                           >
-                                            {renderKeteranganReason(row)}
-                                          </td>
-                                          <td className="py-1.5 px-2 text-slate-700 whitespace-nowrap">
-                                            {row.tugas || '—'}
-                                          </td>
-                                          <td className="py-1.5 px-2 text-slate-800">
-                                            {row.pengganti_guru_nama || '—'}
-                                          </td>
-                                        </tr>
-                                      );
-                                    })}
-                                  </tbody>
-                                </table>
+                                            <td className="py-1.5 px-2 font-mono tabular-nums text-slate-700 font-semibold whitespace-nowrap align-top">
+                                              {jamLabel}
+                                            </td>
+                                            <td className="py-1.5 px-2 text-slate-700 align-top">
+                                              {isEmptySlot ? '—' : row.mapel}
+                                            </td>
+                                            <td className="py-1.5 px-2 font-medium text-slate-900 align-top">
+                                              {isEmptySlot ? (
+                                                <span className="italic font-normal text-slate-400">
+                                                  Tidak ada guru
+                                                </span>
+                                              ) : (
+                                                <div className="min-w-0">
+                                                  <div>{row.guru_nama}</div>
+                                                  {renderCutiBadge(row.cuti_dari_guru_nama)}
+                                                </div>
+                                              )}
+                                            </td>
+                                            <td className="py-1.5 px-2 align-top">{renderSlotStatusBadge(row)}</td>
+                                            <td
+                                              className={`py-1.5 px-2 align-top ${
+                                                isAbsent ? 'font-medium text-slate-900' : 'text-slate-500'
+                                              }`}
+                                            >
+                                              {renderKeteranganReason(row)}
+                                            </td>
+                                            <td className="py-1.5 px-2 text-slate-700 whitespace-nowrap align-top">
+                                              {row.tugas || '—'}
+                                            </td>
+                                            <td className="py-1.5 px-2 text-slate-800 align-top">
+                                              {row.pengganti_guru_nama || '—'}
+                                            </td>
+                                          </tr>
+                                        );
+                                      })}
+                                    </tbody>
+                                  </table>
+                                </div>
                               </div>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       </div>
                     )}
 
                     {/* Semua Kelas P2ATQ digabung ke dalam 1 tabel tersendiri */}
                     {p2atqSlots.length > 0 && (
-                      <div className="space-y-3">
-                        <h3 className="text-xs sm:text-sm font-semibold text-slate-900">
-                          Kelas P2ATQ ({p2atqSlots.length} jam)
-                        </h3>
+                      <div className="rounded-xl border border-emerald-200 overflow-hidden bg-white shadow-2xs">
+                        <div className="bg-gradient-to-r from-emerald-700 to-teal-600 text-white px-4 py-2 flex items-center justify-between gap-2">
+                          <h3 className="text-xs sm:text-sm font-bold tracking-wide">
+                            Kelas P2ATQ
+                          </h3>
+                          <span className="rounded-md bg-white/20 px-2 py-0.5 text-[11px] font-semibold font-mono tabular-nums">
+                            {p2atqSlots.length} jam
+                          </span>
+                        </div>
 
-                        {/* Mobile Compact Card List untuk P2ATQ (jam berurutan digabung) */}
-                        <div className="sm:hidden rounded-xl border border-slate-200 bg-white divide-y divide-slate-100 overflow-hidden">
+                        {/* Mobile Compact Card List untuk P2ATQ */}
+                        <div className="sm:hidden divide-y divide-slate-100">
                           {mergedP2atqSlots.map((row) => {
                             const isEmptySlot = !row.ada_guru;
                             const isAbsent =
@@ -1093,7 +1368,7 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                                   isEmptySlot
                                     ? 'bg-slate-50/80 text-slate-500'
                                     : isAbsent
-                                    ? 'bg-amber-50/40'
+                                    ? 'bg-amber-50/50'
                                     : ''
                                 }`}
                               >
@@ -1118,11 +1393,7 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                                       ) : (
                                         <>
                                           <div>{row.guru_nama}</div>
-                                          {row.cuti_dari_guru_nama && (
-                                            <div className="text-[10px] font-medium text-indigo-700 leading-snug">
-                                              Menggantikan {row.cuti_dari_guru_nama} · Cuti
-                                            </div>
-                                          )}
+                                          {renderCutiBadge(row.cuti_dari_guru_nama)}
                                         </>
                                       )}
                                     </div>
@@ -1159,10 +1430,10 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                         </div>
 
                         {/* Desktop/Tablet Table */}
-                        <div className="hidden sm:block overflow-x-auto border border-slate-200 rounded-xl bg-white">
+                        <div className="hidden sm:block overflow-x-auto">
                           <table className="w-full text-left border-collapse text-xs">
                             <thead>
-                              <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
+                              <tr className="border-b border-slate-200 bg-emerald-50/40 font-semibold text-slate-600">
                                 <th className="py-2 px-2.5">Kelas</th>
                                 <th className="py-2 px-2.5">Jam</th>
                                 <th className="py-2 px-2.5">Mapel</th>
@@ -1189,45 +1460,41 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                                       isEmptySlot
                                         ? 'bg-slate-50/80 text-slate-500'
                                         : isAbsent
-                                        ? 'bg-amber-50/40'
+                                        ? 'bg-amber-50/50'
                                         : 'hover:bg-slate-50/60'
                                     }
                                   >
-                                    <td className="py-1.5 px-2.5 font-mono font-semibold text-slate-900 whitespace-nowrap">
+                                    <td className="py-1.5 px-2.5 font-mono font-semibold text-slate-900 whitespace-nowrap align-top">
                                       {row.kelas_nama}
                                     </td>
-                                    <td className="py-1.5 px-2.5 font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                                    <td className="py-1.5 px-2.5 font-mono tabular-nums text-slate-700 whitespace-nowrap align-top">
                                       {jamLabel}
                                     </td>
-                                    <td className="py-1.5 px-2.5 text-slate-700">
+                                    <td className="py-1.5 px-2.5 text-slate-700 align-top">
                                       {isEmptySlot ? '—' : row.mapel}
                                     </td>
-                                    <td className="py-1.5 px-2.5 font-medium text-slate-900">
+                                    <td className="py-1.5 px-2.5 font-medium text-slate-900 align-top">
                                       {isEmptySlot ? (
                                         <span className="italic text-slate-400">Tidak ada guru</span>
                                       ) : (
-                                        <div>
+                                        <div className="min-w-0">
                                           <div>{row.guru_nama}</div>
-                                          {row.cuti_dari_guru_nama && (
-                                            <div className="text-[10px] font-normal text-indigo-700">
-                                              Menggantikan {row.cuti_dari_guru_nama} · Cuti
-                                            </div>
-                                          )}
+                                          {renderCutiBadge(row.cuti_dari_guru_nama)}
                                         </div>
                                       )}
                                     </td>
-                                    <td className="py-1.5 px-2.5">{renderSlotStatusBadge(row)}</td>
+                                    <td className="py-1.5 px-2.5 align-top">{renderSlotStatusBadge(row)}</td>
                                     <td
-                                      className={`py-1.5 px-2.5 ${
+                                      className={`py-1.5 px-2.5 align-top ${
                                         isAbsent ? 'font-medium text-slate-900' : 'text-slate-500'
                                       }`}
                                     >
                                       {renderKeteranganReason(row)}
                                     </td>
-                                    <td className="py-1.5 px-2.5 text-slate-700">
+                                    <td className="py-1.5 px-2.5 text-slate-700 align-top">
                                       {row.tugas || '—'}
                                     </td>
-                                    <td className="py-1.5 px-2.5 text-slate-800">
+                                    <td className="py-1.5 px-2.5 text-slate-800 align-top">
                                       {row.pengganti_guru_nama || '—'}
                                     </td>
                                   </tr>
@@ -1243,25 +1510,10 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
               </div>
             )}
 
-            {schoolProfile.kepala_sekolah.trim() && (
-              <div className="border-t border-slate-100 bg-slate-50/70 px-4 py-2.5 sm:px-7 sm:py-3 flex flex-wrap items-center justify-between gap-2 text-[11px] sm:text-xs text-slate-600">
-                <span>
-                  {schoolProfile.nama_sekolah.trim() || 'Laporan KBM'}
-                  {schoolProfile.tahun_ajaran.trim()
-                    ? ` · ${schoolProfile.tahun_ajaran.trim()}`
-                    : ''}
-                </span>
-                <span>
-                  Mengetahui, Kepala Sekolah:{' '}
-                  <strong className="text-slate-900">
-                    {schoolProfile.kepala_sekolah.trim()}
-                  </strong>
-                </span>
-              </div>
-            )}
+            {renderBeritaAcaraFooter(false)}
           </div>
 
-          {/* Dedicated Off-screen Export Canvas (Lebar Tetap 1240px, Bebas Scrollbar) */}
+          {/* Dedicated Off-screen Export Canvas (Lebar Tetap 1240px, Bebas Breakpoint Viewport) */}
           <div
             aria-hidden="true"
             style={{ position: 'fixed', left: '-12000px', top: 0, pointerEvents: 'none', zIndex: -1 }}
@@ -1269,192 +1521,228 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
             <div
               ref={exportRef}
               style={{ width: '1240px' }}
-              className="bg-white border border-slate-200 rounded-2xl text-slate-900"
+              className="bg-white border border-slate-200 rounded-2xl text-slate-900 overflow-hidden"
             >
-            {renderBeritaAcaraHeader(true)}
+              {renderBeritaAcaraHeader(true)}
 
-            {data.is_holiday ? (
-              <div className="p-10 text-center">
-                <p className="text-base font-semibold text-slate-800">
-                  Hari Libur — {data.holiday_reason}
-                </p>
-                <p className="mt-1 text-sm text-slate-500">
-                  Tidak ada jadwal KBM dan tidak ada pencatatan kehadiran pada tanggal ini.
-                </p>
-              </div>
-            ) : data.semua_jam.length === 0 ? (
-              <div className="p-10 text-center">
-                <p className="text-base font-semibold text-slate-800">
-                  Belum ada jadwal KBM pada tanggal ini
-                </p>
-                <p className="mt-1 text-sm text-slate-500">
-                  Belum ada kelas atau jadwal pelajaran yang aktif pada {formatTanggalIndo(data.tanggal)}.
-                </p>
-              </div>
-            ) : (
-              <div className="p-7 space-y-6">
-                {data.total_terisi === 0 && (
-                  <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-sm text-amber-900">
-                    <strong>Belum ada absensi KBM yang diisi</strong> pada {formatTanggalIndo(data.tanggal)}.
-                  </div>
-                )}
-                <div className="grid grid-cols-6 gap-4 border-b border-slate-100 pb-5">
-                  {[
-                    { label: 'Hadir', value: data.status_counts.Hadir, cls: 'text-emerald-700' },
-                    { label: 'Izin', value: data.status_counts.Izin, cls: 'text-sky-700' },
-                    { label: 'Sakit', value: data.status_counts.Sakit, cls: 'text-amber-700' },
-                    { label: 'Alpha', value: data.status_counts.Alpha, cls: 'text-rose-700' },
-                    { label: 'Cuti', value: data.status_counts.Cuti, cls: 'text-indigo-700' },
-                    { label: 'Tanpa Guru', value: data.total_jam_kosong, cls: 'text-slate-600' },
-                  ].map((stat) => (
-                    <div key={stat.label}>
-                      <div className="text-xs text-slate-500">{stat.label}</div>
-                      <div className={`mt-0.5 text-2xl font-bold tabular-nums font-mono ${stat.cls}`}>
-                        {stat.value}
+              {data.is_holiday ? (
+                <div className="p-10 text-center">
+                  <p className="text-base font-semibold text-slate-800">
+                    Hari Libur — {data.holiday_reason}
+                  </p>
+                  <p className="mt-1 text-sm text-slate-500">
+                    Tidak ada jadwal KBM dan tidak ada pencatatan kehadiran pada tanggal ini.
+                  </p>
+                </div>
+              ) : data.semua_jam.length === 0 ? (
+                <div className="p-10 text-center">
+                  <p className="text-base font-semibold text-slate-800">
+                    Belum ada jadwal KBM pada tanggal ini
+                  </p>
+                  <p className="mt-1 text-sm text-slate-500">
+                    Belum ada kelas atau jadwal pelajaran yang aktif pada {formatTanggalIndo(data.tanggal)}.
+                  </p>
+                </div>
+              ) : isUnfilled ? (
+                <div className="p-12 text-center bg-slate-50">
+                  <p className="text-base font-semibold text-slate-800">
+                    Belum ada absensi KBM yang diisi
+                  </p>
+                  <p className="mt-1 text-sm text-slate-500">
+                    Berita Acara untuk {formatTanggalIndo(data.tanggal)} akan tersedia setelah kehadiran guru dicatat.
+                  </p>
+                </div>
+              ) : (
+                <div className="p-7 space-y-5">
+                  {chartDataUrl && (
+                    <div className="space-y-2.5">
+                      <img
+                        src={chartDataUrl}
+                        alt="Ringkasan Visual Berita Acara Harian"
+                        className="w-full h-auto block rounded-xl"
+                      />
+                      <div className="flex items-center gap-2 text-xs">
+                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1 text-slate-700">
+                          Jam tanpa guru:
+                          <strong className="font-mono tabular-nums text-slate-900">
+                            {operationalSummary.jamKosong === 0 ? '-' : operationalSummary.jamKosong}
+                          </strong>
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1 text-indigo-800">
+                          Jam digantikan:
+                          <strong className="font-mono tabular-nums">
+                            {operationalSummary.digantikan === 0 ? '-' : operationalSummary.digantikan}
+                          </strong>
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 py-1 text-teal-800">
+                          Tugas diberikan:
+                          <strong className="font-mono tabular-nums">
+                            {operationalSummary.denganTugas === 0 ? '-' : operationalSummary.denganTugas}
+                          </strong>
+                        </span>
                       </div>
                     </div>
-                  ))}
-                </div>
+                  )}
 
-                {uniquePiketTeachers.length > 0 && (
-                  <div className="border-b border-slate-100 pb-5">
-                    <h3 className="text-xs font-semibold text-slate-500 mb-2">
-                      Petugas Guru Piket{' '}
-                      <span className="font-normal text-slate-400">
-                        (tidak masuk persentase)
-                      </span>
-                    </h3>
-                    <div className="flex flex-wrap gap-x-6 gap-y-1.5 text-sm text-slate-800">
-                      {uniquePiketTeachers.map((p, idx) => (
-                        <div key={idx} className="flex items-center gap-2">
-                          <span className="font-medium">{p.nama}</span>
-                          <span className="text-slate-400">·</span>
-                          <span className="text-xs text-slate-500 tabular-nums">{p.range}</span>
-                          <span className="text-slate-400">·</span>
-                          <span className="text-xs font-medium text-teal-700">{p.status}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {regulerClassGroups.length > 0 && (
-                  <div className="space-y-3">
-                    <h3 className="text-sm font-semibold text-slate-900">
-                      Kelas Reguler ({regulerClassGroups.length} kelas)
-                    </h3>
-                    <div className="grid grid-cols-2 gap-4 items-start">
-                      {regulerClassGroups.map(([kelasNama, classRows]) => (
-                        <div key={kelasNama} className="rounded-xl border border-slate-200 bg-white">
-                          <div className="bg-slate-50 border-b border-slate-200 px-3 py-2 flex items-center justify-between rounded-t-xl">
-                            <span className="font-mono text-xs font-semibold text-slate-900">
-                              Kelas {kelasNama}
-                            </span>
-                            <span className="text-[11px] text-slate-500 tabular-nums">
-                              {classRows.length} jam
+                  {uniquePiketTeachers.length > 0 && (
+                    <div className="rounded-xl border border-teal-200/80 bg-gradient-to-r from-teal-50 via-cyan-50/50 to-white px-4 py-3">
+                      <div className="flex items-center gap-2 mb-2">
+                        <Users className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                        <h3 className="text-xs font-semibold text-teal-900">
+                          Petugas Guru Piket{' '}
+                          <span className="font-normal text-teal-700/80">
+                            (tidak masuk persentase)
+                          </span>
+                        </h3>
+                      </div>
+                      <div className="flex flex-wrap gap-2 text-xs">
+                        {uniquePiketTeachers.map((p, idx) => (
+                          <div
+                            key={idx}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-white px-2.5 py-1 text-slate-800"
+                          >
+                            <span className="font-semibold">{p.nama}</span>
+                            <span className="text-slate-300">·</span>
+                            <span className="text-[11px] text-slate-500 tabular-nums">{p.range}</span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                p.status === 'Hadir'
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : p.status === 'Belum diisi'
+                                  ? 'bg-slate-100 text-slate-500'
+                                  : 'bg-amber-50 text-amber-800'
+                              }`}
+                            >
+                              {p.status}
                             </span>
                           </div>
-                          <table className="w-full text-left border-collapse text-[11px]">
-                            <thead>
-                              <tr className="border-b border-slate-200 bg-slate-50/60 font-semibold text-slate-600">
-                                <th className="py-1.5 px-1.5 w-8">Jam</th>
-                                <th className="py-1.5 px-1.5">Mapel</th>
-                                <th className="py-1.5 px-1.5">Guru</th>
-                                <th className="py-1.5 px-1.5">Status</th>
-                                <th className="py-1.5 px-1.5">Keterangan</th>
-                                <th className="py-1.5 px-1.5">Tugas</th>
-                                <th className="py-1.5 px-1.5">Pengganti</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-100">
-                              {classRows.map((row) => {
-                                const isP2atqSlot = Boolean(row.is_p2atq_slot && !row.ada_guru);
-                                const isEmptySlot = !row.ada_guru && !isP2atqSlot;
-                                const isAbsent =
-                                  row.ada_guru && row.status !== '' && row.status !== 'Hadir';
-                                return (
-                                  <tr
-                                    key={`${row.kelas_id}-${row.jam}`}
-                                    className={
-                                      isP2atqSlot
-                                        ? 'bg-teal-50/35'
-                                        : isEmptySlot
-                                        ? 'bg-slate-50/80 text-slate-500'
-                                        : isAbsent
-                                        ? 'bg-amber-50/40'
-                                        : ''
-                                    }
-                                  >
-                                    <td className="py-1.5 px-1.5 font-mono tabular-nums text-slate-700 font-semibold align-top">
-                                      {row.jam}
-                                    </td>
-                                    <td className="py-1.5 px-1.5 text-slate-700 align-top">
-                                      {isP2atqSlot ? (
-                                        <span className="font-semibold text-teal-800">P2ATQ</span>
-                                      ) : isEmptySlot ? (
-                                        '—'
-                                      ) : (
-                                        row.mapel
-                                      )}
-                                    </td>
-                                    <td className="py-1.5 px-1.5 font-medium text-slate-900 align-top">
-                                      {isP2atqSlot ? (
-                                        <span className="font-normal text-teal-700">
-                                          Mengikuti P2ATQ
-                                        </span>
-                                      ) : isEmptySlot ? (
-                                        <span className="italic font-normal text-slate-400">
-                                          Tidak ada guru
-                                        </span>
-                                      ) : (
-                                        <div>
-                                          <div>{row.guru_nama}</div>
-                                          {row.cuti_dari_guru_nama && (
-                                            <div className="text-[10px] font-normal text-indigo-700">
-                                              Menggantikan {row.cuti_dari_guru_nama} · Cuti
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {regulerClassGroups.length > 0 && (
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-sm font-bold text-slate-900">
+                          Kelas Reguler ({regulerClassGroups.length} kelas)
+                        </h3>
+                        <span className="text-[11px] text-slate-500">
+                          Jam berurutan dengan guru & status sama digabung
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-4 items-start">
+                        {regulerClassGroups.map((group) => {
+                          const theme = getGradeTheme(group.kelasNama);
+                          const classPct =
+                            group.terisi > 0 ? Math.round((group.hadir / group.terisi) * 100) : null;
+                          return (
+                            <div
+                              key={group.kelasNama}
+                              className={`rounded-xl border ${theme.border} overflow-hidden bg-white`}
+                            >
+                              <div className={`${theme.headerBg} px-3.5 py-2 flex items-center justify-between gap-2`}>
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono text-xs font-bold tracking-wide">
+                                    Kelas {group.kelasNama}
+                                  </span>
+                                  {group.p2atqRange && (
+                                    <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap ${theme.badgeBg}`}>
+                                      P2ATQ: Jam {group.p2atqRange}
+                                    </span>
+                                  )}
+                                </div>
+                                <span className={`rounded-md px-2 py-0.5 text-[11px] font-semibold font-mono tabular-nums whitespace-nowrap ${theme.badgeBg}`}>
+                                  {classPct !== null ? `${group.hadir}/${group.terisi} · ${classPct}%` : `${group.rawRows.length} jam`}
+                                </span>
+                              </div>
+                              <table className="w-full text-left border-collapse text-[11px]">
+                                <thead>
+                                  <tr className="border-b border-slate-200 bg-slate-50/70 font-semibold text-slate-600">
+                                    <th className="py-1.5 px-1.5 w-11">Jam</th>
+                                    <th className="py-1.5 px-1.5">Mapel</th>
+                                    <th className="py-1.5 px-1.5">Guru</th>
+                                    <th className="py-1.5 px-1.5">Status</th>
+                                    <th className="py-1.5 px-1.5">Keterangan</th>
+                                    <th className="py-1.5 px-1.5">Tugas</th>
+                                    <th className="py-1.5 px-1.5">Pengganti</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100">
+                                  {group.mergedRows.map((row) => {
+                                    const isEmptySlot = !row.ada_guru;
+                                    const isAbsent =
+                                      row.ada_guru && row.status !== '' && row.status !== 'Hadir';
+                                    const jamLabel =
+                                      row.jamStart === row.jamEnd
+                                        ? String(row.jamStart)
+                                        : `${row.jamStart}–${row.jamEnd}`;
+                                    return (
+                                      <tr
+                                        key={`${row.kelas_id}-${row.jamStart}-${row.jamEnd}`}
+                                        className={
+                                          isEmptySlot
+                                            ? 'bg-slate-50/80 text-slate-500'
+                                            : isAbsent
+                                            ? 'bg-amber-50/50'
+                                            : ''
+                                        }
+                                      >
+                                        <td className="py-1.5 px-1.5 font-mono tabular-nums text-slate-700 font-semibold align-top whitespace-nowrap">
+                                          {jamLabel}
+                                        </td>
+                                        <td className="py-1.5 px-1.5 text-slate-700 align-top">
+                                          {isEmptySlot ? '—' : row.mapel}
+                                        </td>
+                                        <td className="py-1.5 px-1.5 font-medium text-slate-900 align-top">
+                                          {isEmptySlot ? (
+                                            <span className="italic font-normal text-slate-400">
+                                              Tidak ada guru
+                                            </span>
+                                          ) : (
+                                            <div>
+                                              <div>{row.guru_nama}</div>
+                                              {renderCutiBadge(row.cuti_dari_guru_nama)}
                                             </div>
                                           )}
-                                        </div>
-                                      )}
-                                    </td>
-                                    <td className="py-1.5 px-1.5 align-top">{renderSlotStatusBadge(row)}</td>
-                                    <td
-                                      className={`py-1.5 px-1.5 align-top ${
-                                        isAbsent
-                                          ? 'font-medium text-slate-900'
-                                          : isP2atqSlot
-                                          ? 'text-teal-800'
-                                          : 'text-slate-500'
-                                      }`}
-                                    >
-                                      {renderKeteranganReason(row)}
-                                    </td>
-                                    <td className="py-1.5 px-1.5 text-slate-700 align-top whitespace-nowrap">
-                                      {row.tugas || '—'}
-                                    </td>
-                                    <td className="py-1.5 px-1.5 text-slate-800 align-top">
-                                      {row.pengganti_guru_nama || '—'}
-                                    </td>
-                                  </tr>
-                                );
-                              })}
-                            </tbody>
-                          </table>
-                        </div>
-                      ))}
+                                        </td>
+                                        <td className="py-1.5 px-1.5 align-top">{renderSlotStatusBadge(row)}</td>
+                                        <td
+                                          className={`py-1.5 px-1.5 align-top ${
+                                            isAbsent ? 'font-medium text-slate-900' : 'text-slate-500'
+                                          }`}
+                                        >
+                                          {renderKeteranganReason(row)}
+                                        </td>
+                                        <td className="py-1.5 px-1.5 text-slate-700 align-top whitespace-nowrap">
+                                          {row.tugas || '—'}
+                                        </td>
+                                        <td className="py-1.5 px-1.5 text-slate-800 align-top">
+                                          {row.pengganti_guru_nama || '—'}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  )}
 
-                {p2atqSlots.length > 0 && (
-                  <div className="space-y-3">
-                    <h3 className="text-sm font-semibold text-slate-900">
-                      Kelas P2ATQ ({p2atqSlots.length} jam)
-                    </h3>
-                    <div className="border border-slate-200 rounded-xl bg-white">
+                  {p2atqSlots.length > 0 && (
+                    <div className="rounded-xl border border-emerald-200 overflow-hidden bg-white">
+                      <div className="bg-gradient-to-r from-emerald-700 to-teal-600 text-white px-4 py-2 flex items-center justify-between gap-2">
+                        <h3 className="text-sm font-bold tracking-wide">Kelas P2ATQ</h3>
+                        <span className="rounded-md bg-white/20 px-2 py-0.5 text-[11px] font-semibold font-mono tabular-nums">
+                          {p2atqSlots.length} jam
+                        </span>
+                      </div>
                       <table className="w-full text-left border-collapse text-xs">
                         <thead>
-                          <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
+                          <tr className="border-b border-slate-200 bg-emerald-50/40 font-semibold text-slate-600">
                             <th className="py-2 px-2.5">Kelas</th>
                             <th className="py-2 px-2.5">Jam</th>
                             <th className="py-2 px-2.5">Mapel</th>
@@ -1481,45 +1769,41 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                                   isEmptySlot
                                     ? 'bg-slate-50/80 text-slate-500'
                                     : isAbsent
-                                    ? 'bg-amber-50/40'
+                                    ? 'bg-amber-50/50'
                                     : ''
                                 }
                               >
-                                <td className="py-1.5 px-2.5 font-mono font-semibold text-slate-900 whitespace-nowrap">
+                                <td className="py-1.5 px-2.5 font-mono font-semibold text-slate-900 whitespace-nowrap align-top">
                                   {row.kelas_nama}
                                 </td>
-                                <td className="py-1.5 px-2.5 font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                                <td className="py-1.5 px-2.5 font-mono tabular-nums text-slate-700 whitespace-nowrap align-top">
                                   {jamLabel}
                                 </td>
-                                <td className="py-1.5 px-2.5 text-slate-700">
+                                <td className="py-1.5 px-2.5 text-slate-700 align-top">
                                   {isEmptySlot ? '—' : row.mapel}
                                 </td>
-                                <td className="py-1.5 px-2.5 font-medium text-slate-900">
+                                <td className="py-1.5 px-2.5 font-medium text-slate-900 align-top">
                                   {isEmptySlot ? (
                                     <span className="italic text-slate-400">Tidak ada guru</span>
                                   ) : (
                                     <div>
                                       <div>{row.guru_nama}</div>
-                                      {row.cuti_dari_guru_nama && (
-                                        <div className="text-[10px] font-normal text-indigo-700">
-                                          Menggantikan {row.cuti_dari_guru_nama} · Cuti
-                                        </div>
-                                      )}
+                                      {renderCutiBadge(row.cuti_dari_guru_nama)}
                                     </div>
                                   )}
                                 </td>
-                                <td className="py-1.5 px-2.5">{renderSlotStatusBadge(row)}</td>
+                                <td className="py-1.5 px-2.5 align-top">{renderSlotStatusBadge(row)}</td>
                                 <td
-                                  className={`py-1.5 px-2.5 ${
+                                  className={`py-1.5 px-2.5 align-top ${
                                     isAbsent ? 'font-medium text-slate-900' : 'text-slate-500'
                                   }`}
                                 >
                                   {renderKeteranganReason(row)}
                                 </td>
-                                <td className="py-1.5 px-2.5 text-slate-700">
+                                <td className="py-1.5 px-2.5 text-slate-700 align-top">
                                   {row.tugas || '—'}
                                 </td>
-                                <td className="py-1.5 px-2.5 text-slate-800">
+                                <td className="py-1.5 px-2.5 text-slate-800 align-top">
                                   {row.pengganti_guru_nama || '—'}
                                 </td>
                               </tr>
@@ -1528,27 +1812,11 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                         </tbody>
                       </table>
                     </div>
-                  </div>
-                )}
-              </div>
-            )}
+                  )}
+                </div>
+              )}
 
-            {schoolProfile.kepala_sekolah.trim() && (
-              <div className="border-t border-slate-100 bg-slate-50/70 px-7 py-3 rounded-b-2xl flex items-center justify-between gap-4 text-xs text-slate-600">
-                <span>
-                  {schoolProfile.nama_sekolah.trim() || 'Laporan KBM'}
-                  {schoolProfile.tahun_ajaran.trim()
-                    ? ` · ${schoolProfile.tahun_ajaran.trim()}`
-                    : ''}
-                </span>
-                <span>
-                  Mengetahui, Kepala Sekolah:{' '}
-                  <strong className="text-slate-900">
-                    {schoolProfile.kepala_sekolah.trim()}
-                  </strong>
-                </span>
-              </div>
-            )}
+              {renderBeritaAcaraFooter(true)}
             </div>
           </div>
         </>
