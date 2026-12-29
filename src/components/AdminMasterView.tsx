@@ -1,19 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Bell,
   Building2,
   Check,
   ClipboardPaste,
   Copy,
   Eye,
   EyeOff,
+  Grid3x3,
   ImagePlus,
   KeyRound,
+  List,
   Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
   Save,
   Search,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -23,6 +27,9 @@ import {
   generateTemporaryPassword,
 } from '../lib/authUtils.ts';
 import { useKbmCache, type MasterTabKey } from '../lib/KbmCacheContext.tsx';
+import { JadwalGeneratorView } from './JadwalGeneratorView.tsx';
+import { JadwalMatrixView } from './JadwalMatrixView.tsx';
+import { JadwalReminderView } from './JadwalReminderView.tsx';
 import {
   createAdminCutiPengalihan,
   createAdminGuru,
@@ -282,6 +289,9 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
   const [jadwalHariFilter, setJadwalHariFilterState] = useState<number>(
     remembered.masterJadwalHari
   );
+  const [jadwalSubView, setJadwalSubView] = useState<
+    'list' | 'matrix' | 'generator' | 'reminder'
+  >('list');
   const [jadwals, setJadwals] = useState<JadwalRow[]>(
     () => initialCachedMaster?.jadwalsByHari[remembered.masterJadwalHari] ?? []
   );
@@ -2203,6 +2213,100 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
       {/* TAB: JADWAL */}
       {tab === 'jadwal' && (
         <div className="space-y-4">
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200/80">
+            <button
+              type="button"
+              onClick={() => setJadwalSubView('list')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors min-h-[34px] ${
+                jadwalSubView === 'list'
+                  ? 'bg-white text-teal-800 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <List className="w-3.5 h-3.5" />
+              Input &amp; Daftar
+            </button>
+            <button
+              type="button"
+              onClick={() => setJadwalSubView('matrix')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors min-h-[34px] ${
+                jadwalSubView === 'matrix'
+                  ? 'bg-white text-teal-800 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Grid3x3 className="w-3.5 h-3.5" />
+              Matriks &amp; Ekspor
+            </button>
+            <button
+              type="button"
+              onClick={() => setJadwalSubView('generator')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors min-h-[34px] ${
+                jadwalSubView === 'generator'
+                  ? 'bg-white text-teal-800 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              Generator Draft
+            </button>
+            <button
+              type="button"
+              onClick={() => setJadwalSubView('reminder')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors min-h-[34px] ${
+                jadwalSubView === 'reminder'
+                  ? 'bg-white text-teal-800 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Bell className="w-3.5 h-3.5" />
+              Reminder &amp; Harian
+            </button>
+          </div>
+
+          {jadwalSubView === 'matrix' && (
+            <JadwalMatrixView
+              user={user}
+              todayDate={todayDate}
+              guruList={gurus}
+              kelasList={kelasList}
+              slotP2atqList={slotP2atqList}
+              piketList={pikets}
+              schoolProfile={schoolProfile}
+              onScheduleChanged={() => loadAll(true)}
+            />
+          )}
+
+          {jadwalSubView === 'generator' && (
+            <JadwalGeneratorView
+              user={user}
+              todayDate={todayDate}
+              guruList={gurus}
+              kelasList={kelasList}
+              slotP2atqList={slotP2atqList}
+              onSaved={() => {
+                loadAll(true);
+                setJadwalSubView('matrix');
+              }}
+            />
+          )}
+
+          {jadwalSubView === 'reminder' && (
+            <JadwalReminderView
+              user={user}
+              todayDate={todayDate}
+              guruList={gurus}
+              kelasList={kelasList}
+              slotP2atqList={slotP2atqList}
+              piketList={pikets}
+              cutiList={cutiList}
+              wahaSettings={waha}
+              schoolProfile={schoolProfile}
+            />
+          )}
+
+          {jadwalSubView === 'list' && (
+          <>
           <div id="master-form-jadwal" className="rounded-2xl border border-slate-200 bg-white p-4 space-y-4 scroll-mt-20">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
               <p className="text-xs text-slate-500">
@@ -2697,6 +2801,8 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
               </tbody>
             </table>
           </div>
+          </>
+          )}
         </div>
       )}
 

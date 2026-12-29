@@ -1,16 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar,
+  CalendarOff,
   Check,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  ClipboardList,
   Copy,
   ImageDown,
   MessageSquareShare,
   Send,
   X,
 } from 'lucide-react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   formatPersenIndo,
   formatTanggalIndo,
@@ -685,6 +688,20 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
         </div>
       )}
 
+      {!loading && !error && !data && (
+        <div className="rounded-2xl border border-slate-200 bg-white px-6 py-12 text-center">
+          <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-400">
+            <CalendarOff className="w-6 h-6" />
+          </div>
+          <p className="text-sm font-semibold text-slate-800">
+            Data Berita Acara belum tersedia
+          </p>
+          <p className="mt-1 text-xs text-slate-500">
+            Coba pilih tanggal lain atau muat ulang halaman.
+          </p>
+        </div>
+      )}
+
       {!loading && data && (
         <>
           <div ref={cardRef} className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
@@ -692,7 +709,10 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
             {renderBeritaAcaraHeader(false)}
 
             {data.is_holiday ? (
-              <div className="p-8 text-center">
+              <div className="px-6 py-12 text-center">
+                <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-500">
+                  <CalendarOff className="w-6 h-6" />
+                </div>
                 <p className="text-base font-semibold text-slate-800">
                   Hari Libur — {data.holiday_reason}
                 </p>
@@ -700,8 +720,53 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                   Tidak ada jadwal KBM dan tidak ada pencatatan kehadiran pada tanggal ini.
                 </p>
               </div>
+            ) : data.semua_jam.length === 0 ? (
+              <div className="px-6 py-12 text-center">
+                <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-400">
+                  <ClipboardList className="w-6 h-6" />
+                </div>
+                <p className="text-base font-semibold text-slate-800">
+                  Belum ada jadwal KBM pada tanggal ini
+                </p>
+                <p className="mt-1 text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
+                  Belum ada kelas atau jadwal pelajaran yang aktif pada {formatTanggalIndo(data.tanggal)}.
+                </p>
+                {user && (
+                  <Link
+                    to="/master?tab=jadwal"
+                    className="mt-4 inline-flex items-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50 px-4 py-2 text-xs font-semibold text-teal-800 hover:bg-teal-100 min-h-[40px]"
+                  >
+                    Kelola Jadwal
+                  </Link>
+                )}
+              </div>
             ) : (
               <div className="p-4 sm:p-7 space-y-5 sm:space-y-6">
+                {/* Empty State Banner jika jadwal ada tapi belum ada absensi terisi */}
+                {data.total_terisi === 0 && (
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3.5">
+                    <div className="flex items-start gap-2.5">
+                      <ClipboardList className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                      <div>
+                        <p className="text-xs sm:text-sm font-semibold text-amber-900">
+                          Belum ada absensi KBM yang diisi
+                        </p>
+                        <p className="text-[11px] sm:text-xs text-amber-800 mt-0.5">
+                          Daftar jadwal hari ini sudah tersedia, tetapi kehadiran guru belum dicatat pada {formatTanggalIndo(data.tanggal)}.
+                        </p>
+                      </div>
+                    </div>
+                    {user && (
+                      <Link
+                        to={`/input-harian?tanggal=${data.tanggal}`}
+                        className="inline-flex items-center justify-center rounded-xl bg-amber-600 hover:bg-amber-700 text-white px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0 min-h-[38px]"
+                      >
+                        Isi Input Harian
+                      </Link>
+                    )}
+                  </div>
+                )}
+
                 {/* Breakdown Strip */}
                 <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5 sm:gap-3 border-b border-slate-100 pb-4 sm:pb-5">
                   {[
@@ -745,9 +810,36 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                 )}
 
                 {filteredSlots.length === 0 ? (
-                  <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-6 text-center text-xs sm:text-sm text-slate-600">
-                    Tidak ada baris jam pelajaran untuk filter yang dipilih.
-                  </div>
+                  slotFilter === 'absent_or_empty' ? (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-8 text-center">
+                      <div className="mx-auto mb-2 flex h-10 w-10 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
+                        <CheckCircle2 className="w-5 h-5" />
+                      </div>
+                      <p className="text-sm font-semibold text-emerald-900">
+                        Tidak ada jam kosong atau ketidakhadiran
+                      </p>
+                      <p className="mt-1 text-xs text-emerald-800">
+                        Seluruh jam pelajaran pada tanggal ini terisi guru dan tidak ada yang berhalangan.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-8 text-center">
+                      <p className="text-sm font-semibold text-slate-700">
+                        Tidak ada data untuk filter ini
+                      </p>
+                      <p className="mt-1 text-xs text-slate-500">
+                        Tidak ditemukan baris jam pelajaran pada kategori{' '}
+                        <strong>{slotFilter === 'P2ATQ' ? 'P2ATQ' : 'Reguler'}</strong>.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setSlotFilter('all')}
+                        className="mt-3 inline-flex items-center rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                      >
+                        Tampilkan Semua
+                      </button>
+                    </div>
+                  )
                 ) : (
                   <div className="space-y-5 sm:space-y-6">
                     {/* Masing-masing Kelas Reguler dalam tabel terpisah */}
@@ -1182,7 +1274,7 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
             {renderBeritaAcaraHeader(true)}
 
             {data.is_holiday ? (
-              <div className="p-8 text-center">
+              <div className="p-10 text-center">
                 <p className="text-base font-semibold text-slate-800">
                   Hari Libur — {data.holiday_reason}
                 </p>
@@ -1190,8 +1282,22 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                   Tidak ada jadwal KBM dan tidak ada pencatatan kehadiran pada tanggal ini.
                 </p>
               </div>
+            ) : data.semua_jam.length === 0 ? (
+              <div className="p-10 text-center">
+                <p className="text-base font-semibold text-slate-800">
+                  Belum ada jadwal KBM pada tanggal ini
+                </p>
+                <p className="mt-1 text-sm text-slate-500">
+                  Belum ada kelas atau jadwal pelajaran yang aktif pada {formatTanggalIndo(data.tanggal)}.
+                </p>
+              </div>
             ) : (
               <div className="p-7 space-y-6">
+                {data.total_terisi === 0 && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-sm text-amber-900">
+                    <strong>Belum ada absensi KBM yang diisi</strong> pada {formatTanggalIndo(data.tanggal)}.
+                  </div>
+                )}
                 <div className="grid grid-cols-6 gap-4 border-b border-slate-100 pb-5">
                   {[
                     { label: 'Hadir', value: data.status_counts.Hadir, cls: 'text-emerald-700' },

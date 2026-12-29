@@ -550,6 +550,66 @@ export async function sendBeritaAcaraViaEdgeFunction(payload: {
   }
 }
 
+export async function sendWahaImageMessage(payload: {
+  target: string;
+  message: string;
+  imageBase64: string;
+  filename: string;
+}): Promise<void> {
+  const { data, error } = await supabase.functions.invoke(WAHA_EDGE_FUNCTION, {
+    body: {
+      target: payload.target,
+      message: payload.message,
+      image: payload.imageBase64,
+      filename: payload.filename,
+    },
+  });
+
+  if (error) {
+    let detail = '';
+    const ctx = (error as { context?: Response }).context;
+    if (ctx && typeof ctx.text === 'function') {
+      try {
+        const raw = await ctx.text();
+        const parsed = JSON.parse(raw) as {
+          error?: string;
+          waha?: { message?: string; error?: string; raw?: string };
+        };
+        detail =
+          parsed.error ||
+          parsed.waha?.message ||
+          parsed.waha?.error ||
+          parsed.waha?.raw ||
+          raw;
+      } catch {
+        // fallback ke pesan default
+      }
+    }
+    throw new Error(
+      detail ||
+        (error instanceof Error
+          ? error.message
+          : `Gagal memanggil Edge Function "${WAHA_EDGE_FUNCTION}".`)
+    );
+  }
+
+  if (data && typeof data === 'object') {
+    const resObj = data as {
+      success?: boolean;
+      error?: string;
+      httpStatus?: number;
+      waha?: { message?: string; error?: string; raw?: string };
+    };
+    if (resObj.error) {
+      throw new Error(resObj.error);
+    }
+    if (resObj.success === false) {
+      const wahaMsg = resObj.waha?.message || resObj.waha?.error || resObj.waha?.raw;
+      throw new Error(wahaMsg || `WAHA mengembalikan status HTTP ${resObj.httpStatus || 'error'}.`);
+    }
+  }
+}
+
 // ========================
 // ADMIN MASTER & AUDIT LOGS
 // ========================
@@ -818,6 +878,36 @@ export async function fetchAdminJadwal(hari: number): Promise<JadwalRow[]> {
     .order('berlaku_mulai', { ascending: false })
     .order('jam', { ascending: true });
   if (error) unwrapError(error, 'Gagal memuat jadwal.');
+
+  return (data || []).map((r) => {
+    const k = r.kbm_kelas as { nama?: string; jenis?: string } | null;
+    const g = r.kbm_guru as { kode?: string; nama?: string } | null;
+    return {
+      id: r.id as number,
+      kelas_id: r.kelas_id as number,
+      kelas_nama: k?.nama || '',
+      kelas_jenis: (k?.jenis as JadwalRow['kelas_jenis']) || 'reguler',
+      hari: r.hari as number,
+      jam: r.jam as number,
+      mapel: r.mapel as string,
+      guru_id: r.guru_id as number,
+      guru_kode: g?.kode || '',
+      guru_nama: g?.nama || '',
+      berlaku_mulai: r.berlaku_mulai as string,
+    };
+  });
+}
+
+export async function fetchAdminAllJadwal(): Promise<JadwalRow[]> {
+  const { data, error } = await supabase
+    .from('kbm_jadwal')
+    .select(
+      'id, kelas_id, hari, jam, mapel, guru_id, berlaku_mulai, kbm_kelas(nama, jenis), kbm_guru(kode, nama)'
+    )
+    .order('berlaku_mulai', { ascending: false })
+    .order('hari', { ascending: true })
+    .order('jam', { ascending: true });
+  if (error) unwrapError(error, 'Gagal memuat seluruh jadwal.');
 
   return (data || []).map((r) => {
     const k = r.kbm_kelas as { nama?: string; jenis?: string } | null;
@@ -1589,3 +1679,235 @@ export async function importLegacyBatch(
     errors: string[];
   };
 }
+
+// ========================
+// REMINDER JADWAL HARIAN (OPSI A)
+// ========================
+export const JADWAL_HARIAN_BUCKET = 'jadwal-harian';
+
+export interface ReminderSettings {
+  aktif: boolean;
+  mode_hari: 'besok' | 'hari_ini';
+  waktu_kirim: string; // HH:MM WIB
+  group_chat_id: string;
+  group_name: string;
+  session_name: string;
+  skip_jumat: boolean;
+  skip_libur: boolean;
+  cache_updated_at: string | null;
+  last_sent_at: string | null;
+  last_sent_status: string;
+  tableAvailable: boolean;
+}
+
+export interface CachedDailyImageInfo {
+  name: string;
+  hari: number;
+  updated_at: string | null;
+  size: number | null;
+  publicUrl: string;
+}
+
+export const DEFAULT_REMINDER_SETTINGS: ReminderSettings = {
+  aktif: false,
+  mode_hari: 'besok',
+  waktu_kirim: '20:00',
+  group_chat_id: '',
+  group_name: '',
+  session_name: 'default',
+  skip_jumat: true,
+  skip_libur: true,
+  cache_updated_at: null,
+  last_sent_at: null,
+  last_sent_status: '',
+  tableAvailable: true,
+};
+
+export async function fetchReminderSettings(): Promise<ReminderSettings> {
+  const { data, error } = await supabase
+    .from('kbm_reminder_settings')
+    .select(
+      'aktif, mode_hari, waktu_kirim, group_chat_id, group_name, session_name, skip_jumat, skip_libur, cache_updated_at, last_sent_at, last_sent_status'
+    )
+    .eq('id', 1)
+    .maybeSingle();
+
+  if (error) {
+    const msg = (error.message || '').toLowerCase();
+    if (
+      msg.includes('kbm_reminder_settings') &&
+      (msg.includes('does not exist') || msg.includes('schema cache'))
+    ) {
+      return { ...DEFAULT_REMINDER_SETTINGS, tableAvailable: false };
+    }
+    unwrapError(error, 'Gagal memuat pengaturan reminder jadwal.');
+  }
+
+  if (!data) {
+    return { ...DEFAULT_REMINDER_SETTINGS, tableAvailable: true };
+  }
+
+  return {
+    aktif: Boolean(data.aktif),
+    mode_hari: data.mode_hari === 'hari_ini' ? 'hari_ini' : 'besok',
+    waktu_kirim: typeof data.waktu_kirim === 'string' && data.waktu_kirim ? data.waktu_kirim : '20:00',
+    group_chat_id: (data.group_chat_id as string) || '',
+    group_name: (data.group_name as string) || '',
+    session_name: (data.session_name as string) || 'default',
+    skip_jumat: data.skip_jumat !== false,
+    skip_libur: data.skip_libur !== false,
+    cache_updated_at: (data.cache_updated_at as string | null) || null,
+    last_sent_at: (data.last_sent_at as string | null) || null,
+    last_sent_status: (data.last_sent_status as string) || '',
+    tableAvailable: true,
+  };
+}
+
+export async function saveReminderSettings(
+  user: AuthUser,
+  input: Omit<ReminderSettings, 'last_sent_at' | 'last_sent_status' | 'tableAvailable'>
+): Promise<void> {
+  const payload = {
+    id: 1,
+    aktif: Boolean(input.aktif),
+    mode_hari: input.mode_hari === 'hari_ini' ? 'hari_ini' : 'besok',
+    waktu_kirim: input.waktu_kirim.trim() || '20:00',
+    group_chat_id: input.group_chat_id.trim(),
+    group_name: input.group_name.trim(),
+    session_name: input.session_name.trim() || 'default',
+    skip_jumat: Boolean(input.skip_jumat),
+    skip_libur: Boolean(input.skip_libur),
+    cache_updated_at: input.cache_updated_at,
+    updated_at: new Date().toISOString(),
+  };
+
+  const { error } = await supabase
+    .from('kbm_reminder_settings')
+    .upsert(payload, { onConflict: 'id' });
+
+  if (error) {
+    unwrapError(
+      error,
+      'Gagal menyimpan pengaturan reminder. Pastikan migrasi 009_kbm_jadwal_reminder.sql sudah dijalankan.'
+    );
+  }
+
+  await writeAdminLog(user, 'ubah', 'kbm_reminder_settings', '1', null, {
+    aktif: payload.aktif,
+    mode_hari: payload.mode_hari,
+    waktu_kirim: payload.waktu_kirim,
+    group_name: payload.group_name,
+    skip_jumat: payload.skip_jumat,
+    skip_libur: payload.skip_libur,
+  });
+}
+
+export async function uploadDailyScheduleImage(hari: number, blob: Blob): Promise<string> {
+  const filePath = `hari-${hari}.jpg`;
+  const { error } = await supabase.storage
+    .from(JADWAL_HARIAN_BUCKET)
+    .upload(filePath, blob, {
+      contentType: 'image/jpeg',
+      upsert: true,
+      cacheControl: '60',
+    });
+
+  if (error) {
+    unwrapError(
+      error,
+      `Gagal mengunggah ${filePath} ke Storage "${JADWAL_HARIAN_BUCKET}". Pastikan migrasi 009 sudah dijalankan.`
+    );
+  }
+
+  const { data } = supabase.storage.from(JADWAL_HARIAN_BUCKET).getPublicUrl(filePath);
+  return data.publicUrl;
+}
+
+export async function markReminderCacheUpdated(timestampIso: string): Promise<void> {
+  const { error } = await supabase
+    .from('kbm_reminder_settings')
+    .update({ cache_updated_at: timestampIso, updated_at: timestampIso })
+    .eq('id', 1);
+  if (error) {
+    const msg = (error.message || '').toLowerCase();
+    if (msg.includes('kbm_reminder_settings')) return;
+    unwrapError(error, 'Gagal memperbarui waktu cache gambar harian.');
+  }
+}
+
+export async function listCachedDailyScheduleImages(): Promise<{
+  bucketAvailable: boolean;
+  items: CachedDailyImageInfo[];
+}> {
+  const { data, error } = await supabase.storage
+    .from(JADWAL_HARIAN_BUCKET)
+    .list('', { limit: 20, sortBy: { column: 'name', order: 'asc' } });
+
+  if (error) {
+    const msg = (error.message || '').toLowerCase();
+    if (msg.includes('not found') || msg.includes('bucket')) {
+      return { bucketAvailable: false, items: [] };
+    }
+    return { bucketAvailable: false, items: [] };
+  }
+
+  const items: CachedDailyImageInfo[] = [];
+  for (const obj of data || []) {
+    const match = /^hari-([0-6])\.jpg$/i.exec(obj.name);
+    if (!match) continue;
+    const hari = Number(match[1]);
+    const { data: pub } = supabase.storage.from(JADWAL_HARIAN_BUCKET).getPublicUrl(obj.name);
+    const metaSize =
+      obj.metadata && typeof (obj.metadata as { size?: number }).size === 'number'
+        ? (obj.metadata as { size: number }).size
+        : null;
+    items.push({
+      name: obj.name,
+      hari,
+      updated_at: obj.updated_at || obj.created_at || null,
+      size: metaSize,
+      publicUrl: pub.publicUrl,
+    });
+  }
+
+  return { bucketAvailable: true, items };
+}
+
+export async function testSendJadwalReminder(targetDate?: string): Promise<string> {
+  const { data, error } = await supabase.functions.invoke('send-jadwal-reminder', {
+    body: {
+      force: true,
+      ...(targetDate ? { targetDate } : {}),
+    },
+  });
+
+  if (error) {
+    let detail = '';
+    const ctx = (error as { context?: Response }).context;
+    if (ctx && typeof ctx.text === 'function') {
+      try {
+        const raw = await ctx.text();
+        const parsed = JSON.parse(raw) as { error?: string };
+        detail = parsed.error || raw;
+      } catch {
+        // abaikan
+      }
+    }
+    throw new Error(
+      detail ||
+        (error instanceof Error
+          ? error.message
+          : 'Gagal memanggil Edge Function "send-jadwal-reminder".')
+    );
+  }
+
+  if (data && typeof data === 'object') {
+    const res = data as { ok?: boolean; error?: string; status?: string; reason?: string };
+    if (res.ok === false || res.error) {
+      throw new Error(res.error || 'Edge Function mengembalikan error.');
+    }
+    return res.status || res.reason || 'Reminder berhasil dikirim.';
+  }
+  return 'Reminder berhasil dikirim.';
+}
+
