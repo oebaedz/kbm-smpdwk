@@ -474,6 +474,24 @@ export function renderDailyScheduleImageDataUrl(
   return canvas.toDataURL('image/jpeg', 0.92);
 }
 
+export const DEFAULT_REMINDER_CAPTION_TEMPLATE = [
+  '*{judul}*',
+  '{hari}, {tanggal}',
+  '{piket_section}',
+  '{cuti_section}',
+].join('\n');
+
+export const REMINDER_CAPTION_PLACEHOLDERS = [
+  { key: '{judul}', desc: 'Judul (mis. REMINDER JADWAL BESOK)' },
+  { key: '{hari}', desc: 'Nama hari (Sabtu–Kamis)' },
+  { key: '{tanggal}', desc: 'Tanggal lengkap' },
+  { key: '{sekolah}', desc: 'Nama sekolah' },
+  { key: '{piket}', desc: 'Daftar guru piket' },
+  { key: '{piket_section}', desc: 'Blok *Guru Piket:* otomatis' },
+  { key: '{cuti}', desc: 'Daftar guru cuti & pengganti' },
+  { key: '{cuti_section}', desc: 'Blok *Pengganti Guru Cuti:* otomatis' },
+] as const;
+
 export function buildDailyReminderCaption(params: {
   hari: number;
   targetDate?: string;
@@ -481,47 +499,82 @@ export function buildDailyReminderCaption(params: {
   piketText?: string;
   cutiList?: CutiPengalihanRow[];
   labelWaktu?: 'Hari Ini' | 'Besok';
+  schoolName?: string;
+  template?: string;
 }): string {
-  const { hari, targetDate, piketItems, piketText, cutiList = [], labelWaktu } = params;
-  const header = labelWaktu
-    ? `*REMINDER JADWAL ${labelWaktu.toUpperCase()}*`
-    : `*JADWAL HARI ${HARI_NAMES[hari].toUpperCase()}*`;
-  const lines = [header];
-  if (targetDate) {
-    lines.push(`${HARI_NAMES[hari]}, ${formatTanggalTanpaHariIndo(targetDate)}`);
-  } else {
-    lines.push(`Hari ${HARI_NAMES[hari]}`);
-  }
+  const {
+    hari,
+    targetDate,
+    piketItems,
+    piketText,
+    cutiList = [],
+    labelWaktu,
+    schoolName = '',
+    template = '',
+  } = params;
 
+  const judul = labelWaktu
+    ? `REMINDER JADWAL ${labelWaktu.toUpperCase()}`
+    : `JADWAL HARI ${HARI_NAMES[hari].toUpperCase()}`;
+  const tanggalLabel = targetDate ? formatTanggalTanpaHariIndo(targetDate) : '';
+
+  const piketLines: string[] = [];
   if (piketItems && piketItems.length > 0) {
-    lines.push('', '*Guru Piket:*');
     for (const p of piketItems) {
-      lines.push(p.ranges ? `• ${p.guru_nama} (Jam ${p.ranges})` : `• ${p.guru_nama}`);
+      piketLines.push(p.ranges ? `• ${p.guru_nama} (Jam ${p.ranges})` : `• ${p.guru_nama}`);
     }
   } else if (piketText && piketText !== '—') {
     const parts = piketText
       .split(/\s*\|\s*|\s*;\s*|\n+/)
       .map((s) => s.trim())
       .filter(Boolean);
-    lines.push('', '*Guru Piket:*');
     for (const part of parts) {
-      lines.push(`• ${part}`);
+      piketLines.push(`• ${part}`);
     }
   }
 
+  const cutiLines: string[] = [];
   if (targetDate) {
     const activeCuti = cutiList.filter(
       (c) => c.tanggal_mulai <= targetDate && c.tanggal_selesai >= targetDate
     );
-    if (activeCuti.length > 0) {
-      lines.push('', '*Pengganti Guru Cuti:*');
-      for (const c of activeCuti) {
-        lines.push(`• Cuti: ${c.guru_cuti_nama || 'Guru'}`);
-        lines.push(`  Pengganti: ${c.pengganti_guru_nama || '-'}`);
-      }
+    for (const c of activeCuti) {
+      cutiLines.push(`• Cuti: ${c.guru_cuti_nama || 'Guru'}`);
+      cutiLines.push(`  Pengganti: ${c.pengganti_guru_nama || '-'}`);
     }
   }
-  return lines.join('\n');
+
+  const activeTemplate = template.trim() ? template : DEFAULT_REMINDER_CAPTION_TEMPLATE;
+  const tanggalReplacement = tanggalLabel || `Hari ${HARI_NAMES[hari]}`;
+  const piketSection =
+    piketLines.length > 0 ? `\n*Guru Piket:*\n${piketLines.join('\n')}` : '';
+  const cutiSection =
+    cutiLines.length > 0 ? `\n*Pengganti Guru Cuti:*\n${cutiLines.join('\n')}` : '';
+
+  let rendered = activeTemplate
+    .replaceAll('{judul}', judul)
+    .replaceAll('{label_waktu}', labelWaktu || 'Harian')
+    .replaceAll('{hari}', HARI_NAMES[hari])
+    .replaceAll('{tanggal}', tanggalReplacement)
+    .replaceAll('{sekolah}', schoolName.trim())
+    .replaceAll('{piket}', piketLines.length > 0 ? piketLines.join('\n') : '-')
+    .replaceAll('{piket_section}', piketSection)
+    .replaceAll('{cuti}', cutiLines.length > 0 ? cutiLines.join('\n') : '-')
+    .replaceAll('{cuti_section}', cutiSection);
+
+  // Rapikan jika ada "{hari}, Hari {hari}" saat mode mingguan tanpa tanggal spesifik
+  if (!tanggalLabel) {
+    rendered = rendered.replaceAll(
+      `${HARI_NAMES[hari]}, Hari ${HARI_NAMES[hari]}`,
+      `Hari ${HARI_NAMES[hari]}`
+    );
+  }
+
+  return rendered
+    .replace(/\r\n/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
 
 export function dataUrlToBlob(dataUrl: string): Blob {

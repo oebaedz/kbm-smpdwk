@@ -10,6 +10,7 @@ import {
   Save,
   Settings2,
   Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
 import {
@@ -80,6 +81,23 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
   // Cell editing & swap state
   const [selectedCell, setSelectedCell] = useState<MatrixCell | null>(null);
   const [swapSource, setSwapSource] = useState<MatrixCell | null>(null);
+  const [swapDate, setSwapDate] = useState<string>(todayDate);
+  const [undoStack, setUndoStack] = useState<
+    Array<{
+      label: string;
+      previousAsOfDate: string;
+      createdKeys: Array<{ kelas_id: number; hari: number; jam: number; berlaku_mulai: string }>;
+      restoreRows: Array<{
+        kelas_id: number;
+        hari: number;
+        jam: number;
+        mapel: string;
+        guru_id: number;
+        berlaku_mulai: string;
+      }>;
+    }>
+  >([]);
+  const [undoing, setUndoing] = useState(false);
   const [editMapel, setEditMapel] = useState('');
   const [editGuruId, setEditGuruId] = useState<number>(0);
   const [editBerlaku, setEditBerlaku] = useState(todayDate);
@@ -150,8 +168,23 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
         toastError('Tidak bisa menukar ke slot P2ATQ yang terkunci.');
         return;
       }
+      if (swapSource.kind !== 'jadwal' && cell.kind !== 'jadwal') {
+        setSwapSource(null);
+        return;
+      }
+
       setSavingCell(true);
       try {
+        // Pastikan tanggal berlaku >= kedua sel agar tidak ada sel yang tertimpa versi tanggal lebih baru
+        let targetDate = swapDate || asOfDate;
+        const maxSrcDst = [swapSource.berlaku_mulai || '', cell.berlaku_mulai || '']
+          .filter(Boolean)
+          .sort()
+          .pop();
+        if (maxSrcDst && targetDate < maxSrcDst) {
+          targetDate = maxSrcDst;
+        }
+
         const batch: Array<{
           kelas_id: number;
           hari: number;
@@ -160,9 +193,52 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
           guru_id: number;
           berlaku_mulai: string;
         }> = [];
-        const targetDate = editBerlaku || asOfDate;
+        const createdKeys: Array<{
+          kelas_id: number;
+          hari: number;
+          jam: number;
+          berlaku_mulai: string;
+        }> = [];
+        const restoreRows: Array<{
+          kelas_id: number;
+          hari: number;
+          jam: number;
+          mapel: string;
+          guru_id: number;
+          berlaku_mulai: string;
+        }> = [];
+        let deleteSrcId: number | null = null;
 
+        const recordTargetSlotBeforeWrite = (
+          kelas_id: number,
+          hari: number,
+          jam: number,
+          berlaku_mulai: string
+        ) => {
+          const existingAtExactDate = allJadwal.find(
+            (r) =>
+              r.kelas_id === kelas_id &&
+              r.hari === hari &&
+              r.jam === jam &&
+              r.berlaku_mulai === berlaku_mulai
+          );
+          if (existingAtExactDate) {
+            restoreRows.push({
+              kelas_id: existingAtExactDate.kelas_id,
+              hari: existingAtExactDate.hari,
+              jam: existingAtExactDate.jam,
+              mapel: existingAtExactDate.mapel,
+              guru_id: existingAtExactDate.guru_id,
+              berlaku_mulai: existingAtExactDate.berlaku_mulai,
+            });
+          } else {
+            createdKeys.push({ kelas_id, hari, jam, berlaku_mulai });
+          }
+        };
+
+        // 1. Jika swapSource berisi guru/mapel -> pindah ke cell tujuan
         if (swapSource.kind === 'jadwal' && swapSource.guru_id) {
+          recordTargetSlotBeforeWrite(cell.kelas_id, cell.hari, cell.jam, targetDate);
           batch.push({
             kelas_id: cell.kelas_id,
             hari: cell.hari,
@@ -172,7 +248,15 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
             berlaku_mulai: targetDate,
           });
         }
+
+        // 2. Jika cell tujuan berisi guru/mapel -> pindah ke swapSource (tukar penuh tanpa ada yang hilang)
         if (cell.kind === 'jadwal' && cell.guru_id) {
+          recordTargetSlotBeforeWrite(
+            swapSource.kelas_id,
+            swapSource.hari,
+            swapSource.jam,
+            targetDate
+          );
           batch.push({
             kelas_id: swapSource.kelas_id,
             hari: swapSource.hari,
@@ -182,13 +266,45 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
             berlaku_mulai: targetDate,
           });
         } else if (swapSource.jadwal_id) {
-          // Moving filled cell into empty slot: remove old row if same berlaku_mulai
-          if (swapSource.berlaku_mulai === targetDate) {
-            await deleteAdminJadwal(user, swapSource.jadwal_id);
+          // Memindahkan sel terisi ke sel kosong -> hapus baris asal agar tidak duplikat
+          const origSrc = allJadwal.find((r) => r.id === swapSource.jadwal_id);
+          if (origSrc) {
+            restoreRows.push({
+              kelas_id: origSrc.kelas_id,
+              hari: origSrc.hari,
+              jam: origSrc.jam,
+              mapel: origSrc.mapel,
+              guru_id: origSrc.guru_id,
+              berlaku_mulai: origSrc.berlaku_mulai,
+            });
+            deleteSrcId = origSrc.id;
           }
         }
-        await upsertAdminJadwalBatch(user, batch);
-        toastSuccess('Posisi slot jadwal berhasil ditukar.');
+
+        if (batch.length > 0) {
+          await upsertAdminJadwalBatch(user, batch);
+        }
+        if (deleteSrcId !== null) {
+          await deleteAdminJadwal(user, deleteSrcId);
+        }
+
+        const label = `${swapSource.kelas_nama} (${HARI_NAMES[swapSource.hari]} jam ${swapSource.jam}) ↔ ${cell.kelas_nama} (${HARI_NAMES[cell.hari]} jam ${cell.jam})`;
+        const previousAsOfDate = asOfDate;
+        setUndoStack((prev) => [
+          ...prev.slice(-14),
+          { label, previousAsOfDate, createdKeys, restoreRows },
+        ]);
+
+        // Sinkronkan tanggal aktif agar perubahan berlaku_mulai langsung terlihat
+        setEditBerlaku(targetDate);
+        setSwapDate(targetDate);
+        if (targetDate > asOfDate) {
+          setAsOfDate(targetDate);
+        }
+
+        toastSuccess(
+          `Berhasil ditukar: ${label} · berlaku mulai ${formatTanggalTanpaHariIndo(targetDate)}.`
+        );
         setSwapSource(null);
         setSelectedCell(null);
         await loadAll();
@@ -209,6 +325,41 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
     setEditMapel(cell.kind === 'jadwal' ? cell.mapel : '');
     setEditGuruId(cell.guru_id || guruAktif[0]?.id || 0);
     setEditBerlaku(cell.berlaku_mulai || asOfDate);
+  };
+
+  const handleUndoSwap = async () => {
+    if (undoStack.length === 0 || undoing || savingCell) return;
+    const last = undoStack[undoStack.length - 1];
+    setUndoing(true);
+    try {
+      const freshRows = await fetchAdminAllJadwal();
+      // Hapus baris baru yang dibuat saat swap
+      for (const ck of last.createdKeys) {
+        const match = freshRows.find(
+          (r) =>
+            r.kelas_id === ck.kelas_id &&
+            r.hari === ck.hari &&
+            r.jam === ck.jam &&
+            r.berlaku_mulai === ck.berlaku_mulai
+        );
+        if (match) {
+          await deleteAdminJadwal(user, match.id);
+        }
+      }
+      // Pulihkan baris lama yang sempat ditimpa/dihapus
+      if (last.restoreRows.length > 0) {
+        await upsertAdminJadwalBatch(user, last.restoreRows);
+      }
+      setUndoStack((prev) => prev.slice(0, -1));
+      setAsOfDate(last.previousAsOfDate);
+      await loadAll();
+      onScheduleChanged?.();
+      toastSuccess(`Tukar dibatalkan (Undo): ${last.label}`);
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : 'Gagal membatalkan penukaran jadwal.');
+    } finally {
+      setUndoing(false);
+    }
   };
 
   const handleSaveCell = async (e: React.FormEvent) => {
@@ -482,6 +633,18 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
             <Settings2 className="w-3.5 h-3.5" />
             Info Cetak &amp; Jam
           </button>
+          {undoStack.length > 0 && (
+            <button
+              type="button"
+              onClick={handleUndoSwap}
+              disabled={undoing || savingCell}
+              title={`Batalkan penukaran terakhir: ${undoStack[undoStack.length - 1].label}`}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50 min-h-[38px]"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+              {undoing ? 'Membatalkan...' : `Undo Tukar (${undoStack.length})`}
+            </button>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -628,22 +791,35 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
 
       {/* Banner Swap Aktif */}
       {swapSource && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-300 bg-indigo-50 px-3.5 py-2.5 text-xs text-indigo-900">
-          <span className="inline-flex items-center gap-1.5 font-medium">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-indigo-300 bg-indigo-50 px-3.5 py-2.5 text-xs text-indigo-900">
+          <div className="flex flex-wrap items-center gap-2 font-medium">
             <ArrowLeftRight className="w-4 h-4 shrink-0" />
-            Mode Tukar Posisi: pilih sel tujuan untuk bertukar dengan{' '}
-            <strong>
-              {swapSource.kelas_nama} ({HARI_NAMES[swapSource.hari]} jam {swapSource.jam})
-            </strong>
-            .
-          </span>
-          <button
-            type="button"
-            onClick={() => setSwapSource(null)}
-            className="rounded-lg border border-indigo-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-indigo-800"
-          >
-            Batal Tukar
-          </button>
+            <span>
+              Mode Tukar: pilih sel tujuan untuk bertukar dengan{' '}
+              <strong>
+                {swapSource.kelas_nama} ({HARI_NAMES[swapSource.hari]} jam {swapSource.jam})
+              </strong>
+              .
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-indigo-900">
+              <span>Berlaku mulai:</span>
+              <input
+                type="date"
+                value={swapDate}
+                onChange={(e) => setSwapDate(e.target.value || asOfDate)}
+                className="rounded-lg border border-indigo-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-800 tabular-nums"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() => setSwapSource(null)}
+              className="rounded-lg border border-indigo-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100"
+            >
+              Batal Tukar
+            </button>
+          </div>
         </div>
       )}
 
@@ -945,9 +1121,16 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
                         <button
                           type="button"
                           onClick={() => {
+                            const initialSwapDate =
+                              selectedCell.berlaku_mulai && selectedCell.berlaku_mulai > asOfDate
+                                ? selectedCell.berlaku_mulai
+                                : asOfDate;
+                            setSwapDate(initialSwapDate);
                             setSwapSource(selectedCell);
                             setSelectedCell(null);
-                            toastInfo('Pilih sel lain pada matriks untuk menukar posisi.');
+                            toastInfo(
+                              'Pilih sel lain pada matriks untuk menukar posisi. Tanggal berlaku dapat diatur di banner atas.'
+                            );
                           }}
                           className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-100"
                         >

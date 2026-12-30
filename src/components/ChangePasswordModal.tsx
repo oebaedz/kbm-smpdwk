@@ -35,8 +35,8 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
     e.preventDefault();
     setError(null);
 
-    if (newPassword.length < 8) {
-      setError('Kata sandi baru minimal 8 karakter.');
+    if (newPassword.length < 6) {
+      setError('Kata sandi baru minimal 6 karakter.');
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -92,11 +92,11 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
               <input
                 type={showPassword ? 'text' : 'password'}
                 required
-                minLength={8}
+                minLength={6}
                 autoComplete="new-password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="Minimal 8 karakter"
+                placeholder="Minimal 6 karakter"
                 className="w-full rounded-xl border border-slate-300 bg-white pl-3.5 pr-11 py-2.5 text-sm text-slate-900 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20 min-h-[44px]"
               />
               <button
@@ -117,7 +117,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
             <input
               type={showPassword ? 'text' : 'password'}
               required
-              minLength={8}
+              minLength={6}
               autoComplete="new-password"
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}

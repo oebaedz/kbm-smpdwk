@@ -207,8 +207,8 @@ export async function claimFirstAdminForSignedInUser(nama: string): Promise<Auth
 }
 
 export async function changeOwnPassword(newPassword: string): Promise<void> {
-  if (newPassword.length < 8) {
-    throw new Error('Kata sandi baru minimal 8 karakter.');
+  if (newPassword.length < 6) {
+    throw new Error('Kata sandi baru minimal 6 karakter.');
   }
   const { error } = await supabase.auth.updateUser({ password: newPassword });
   if (error) unwrapError(error, 'Gagal mengganti kata sandi.');
@@ -374,6 +374,47 @@ export async function sahkanDokumenByToken(
   });
   if (error) unwrapError(error, 'Gagal memproses pengesahan dokumen.');
   return data as DokumenPengesahan;
+}
+
+export async function fetchDaftarPengesahan(limit = 100): Promise<DokumenPengesahan[]> {
+  const { data, error } = await supabase
+    .from('kbm_dokumen_pengesahan')
+    .select(
+      'kode, jenis, judul, periode_mulai, periode_selesai, periode_label, include_piket, total_guru, total_hadir, total_jam_efektif, persentase, ringkasan_json, status, nama_kepala, dibuat_oleh_nama, dibuat_pada, disahkan_pada, catatan_kepala, kadaluarsa_pada'
+    )
+    .order('dibuat_pada', { ascending: false })
+    .limit(limit);
+
+  if (error) {
+    unwrapError(
+      error,
+      'Gagal memuat arsip pengesahan. Pastikan Anda sudah login dan migrasi 005 sudah dijalankan.'
+    );
+  }
+
+  return ((data || []) as Array<Record<string, unknown>>).map((row) => ({
+    kode: String(row.kode ?? ''),
+    jenis: String(row.jenis ?? 'rekap_guru'),
+    judul: String(row.judul ?? ''),
+    periode_mulai: String(row.periode_mulai ?? ''),
+    periode_selesai: String(row.periode_selesai ?? ''),
+    periode_label: String(row.periode_label ?? ''),
+    include_piket: Boolean(row.include_piket),
+    total_guru: Number(row.total_guru ?? 0),
+    total_hadir: Number(row.total_hadir ?? 0),
+    total_jam_efektif: Number(row.total_jam_efektif ?? 0),
+    persentase: Number(row.persentase ?? 0),
+    ringkasan: Array.isArray(row.ringkasan_json)
+      ? (row.ringkasan_json as DokumenPengesahanRingkasanItem[])
+      : [],
+    status: (row.status as DokumenPengesahan['status']) ?? 'menunggu',
+    nama_kepala: String(row.nama_kepala ?? ''),
+    dibuat_oleh_nama: String(row.dibuat_oleh_nama ?? ''),
+    dibuat_pada: String(row.dibuat_pada ?? ''),
+    disahkan_pada: row.disahkan_pada ? String(row.disahkan_pada) : null,
+    catatan_kepala: String(row.catatan_kepala ?? ''),
+    kadaluarsa_pada: String(row.kadaluarsa_pada ?? ''),
+  }));
 }
 
 export async function sendWahaTextMessage(payload: {
@@ -1597,8 +1638,8 @@ export async function resetAdminUserPassword(
   penggunaId: string,
   newPassword: string
 ): Promise<void> {
-  if (newPassword.length < 8) {
-    throw new Error('Kata sandi baru minimal 8 karakter.');
+  if (newPassword.length < 6) {
+    throw new Error('Kata sandi baru minimal 6 karakter.');
   }
   await invokeAdminUsersEdgeFunction(
     {
@@ -1761,10 +1802,12 @@ export interface ReminderSettings {
   session_name: string;
   skip_jumat: boolean;
   skip_libur: boolean;
+  caption_template: string;
   cache_updated_at: string | null;
   last_sent_at: string | null;
   last_sent_status: string;
   tableAvailable: boolean;
+  captionColumnAvailable?: boolean;
 }
 
 export interface CachedDailyImageInfo {
@@ -1784,20 +1827,39 @@ export const DEFAULT_REMINDER_SETTINGS: ReminderSettings = {
   session_name: 'default',
   skip_jumat: true,
   skip_libur: true,
+  caption_template: '',
   cache_updated_at: null,
   last_sent_at: null,
   last_sent_status: '',
   tableAvailable: true,
+  captionColumnAvailable: true,
 };
 
 export async function fetchReminderSettings(): Promise<ReminderSettings> {
-  const { data, error } = await supabase
+  let captionColumnAvailable = true;
+  let { data, error } = await supabase
     .from('kbm_reminder_settings')
     .select(
-      'aktif, mode_hari, waktu_kirim, group_chat_id, group_name, session_name, skip_jumat, skip_libur, cache_updated_at, last_sent_at, last_sent_status'
+      'aktif, mode_hari, waktu_kirim, group_chat_id, group_name, session_name, skip_jumat, skip_libur, caption_template, cache_updated_at, last_sent_at, last_sent_status'
     )
     .eq('id', 1)
     .maybeSingle();
+
+  if (error) {
+    const msg = (error.message || '').toLowerCase();
+    if (msg.includes('caption_template') && (msg.includes('does not exist') || msg.includes('schema cache'))) {
+      captionColumnAvailable = false;
+      const retry = await supabase
+        .from('kbm_reminder_settings')
+        .select(
+          'aktif, mode_hari, waktu_kirim, group_chat_id, group_name, session_name, skip_jumat, skip_libur, cache_updated_at, last_sent_at, last_sent_status'
+        )
+        .eq('id', 1)
+        .maybeSingle();
+      data = retry.data ? { ...retry.data, caption_template: '' } : null;
+      error = retry.error;
+    }
+  }
 
   if (error) {
     const msg = (error.message || '').toLowerCase();
@@ -1805,13 +1867,13 @@ export async function fetchReminderSettings(): Promise<ReminderSettings> {
       msg.includes('kbm_reminder_settings') &&
       (msg.includes('does not exist') || msg.includes('schema cache'))
     ) {
-      return { ...DEFAULT_REMINDER_SETTINGS, tableAvailable: false };
+      return { ...DEFAULT_REMINDER_SETTINGS, tableAvailable: false, captionColumnAvailable: false };
     }
     unwrapError(error, 'Gagal memuat pengaturan reminder jadwal.');
   }
 
   if (!data) {
-    return { ...DEFAULT_REMINDER_SETTINGS, tableAvailable: true };
+    return { ...DEFAULT_REMINDER_SETTINGS, tableAvailable: true, captionColumnAvailable };
   }
 
   return {
@@ -1823,16 +1885,21 @@ export async function fetchReminderSettings(): Promise<ReminderSettings> {
     session_name: (data.session_name as string) || 'default',
     skip_jumat: data.skip_jumat !== false,
     skip_libur: data.skip_libur !== false,
+    caption_template: typeof data.caption_template === 'string' ? data.caption_template : '',
     cache_updated_at: (data.cache_updated_at as string | null) || null,
     last_sent_at: (data.last_sent_at as string | null) || null,
     last_sent_status: (data.last_sent_status as string) || '',
     tableAvailable: true,
+    captionColumnAvailable,
   };
 }
 
 export async function saveReminderSettings(
   user: AuthUser,
-  input: Omit<ReminderSettings, 'last_sent_at' | 'last_sent_status' | 'tableAvailable'>
+  input: Omit<
+    ReminderSettings,
+    'last_sent_at' | 'last_sent_status' | 'tableAvailable' | 'captionColumnAvailable'
+  >
 ): Promise<void> {
   const payload = {
     id: 1,
@@ -1844,6 +1911,7 @@ export async function saveReminderSettings(
     session_name: input.session_name.trim() || 'default',
     skip_jumat: Boolean(input.skip_jumat),
     skip_libur: Boolean(input.skip_libur),
+    caption_template: input.caption_template ?? '',
     cache_updated_at: input.cache_updated_at,
     updated_at: new Date().toISOString(),
   };
@@ -1853,6 +1921,12 @@ export async function saveReminderSettings(
     .upsert(payload, { onConflict: 'id' });
 
   if (error) {
+    const msg = (error.message || '').toLowerCase();
+    if (msg.includes('caption_template') && (msg.includes('does not exist') || msg.includes('schema cache'))) {
+      throw new Error(
+        'Kolom caption_template belum tersedia. Jalankan migrasi supabase/migrations/010_kbm_reminder_caption.sql di Supabase SQL Editor.'
+      );
+    }
     unwrapError(
       error,
       'Gagal menyimpan pengaturan reminder. Pastikan migrasi 009_kbm_jadwal_reminder.sql sudah dijalankan.'
@@ -1866,6 +1940,7 @@ export async function saveReminderSettings(
     group_name: payload.group_name,
     skip_jumat: payload.skip_jumat,
     skip_libur: payload.skip_libur,
+    has_custom_caption: Boolean(payload.caption_template.trim()),
   });
 }
 

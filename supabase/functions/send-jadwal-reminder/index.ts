@@ -245,17 +245,42 @@ Deno.serve(async (req) => {
       });
     }
 
+    // Ambil nama sekolah untuk placeholder {sekolah}
+    const { data: sekolahRow } = await admin
+      .from('kbm_sekolah_profil')
+      .select('nama_sekolah')
+      .eq('id', 1)
+      .maybeSingle();
+    const schoolName = typeof sekolahRow?.nama_sekolah === 'string' ? sekolahRow.nama_sekolah.trim() : '';
+
     const labelWaktu = settings.mode_hari === 'hari_ini' ? 'Hari Ini' : 'Besok';
-    const captionParts = [
-      `*REMINDER JADWAL ${labelWaktu.toUpperCase()}*`,
-      `${HARI_NAMES[dow]}, ${formatDateIndo(targetDate)}`,
-    ];
-    if (piketLines.length > 0) {
-      captionParts.push('', '*Guru Piket:*', ...piketLines);
-    }
-    if (cutiLines.length > 0) {
-      captionParts.push('', '*Pengganti Guru Cuti:*', ...cutiLines);
-    }
+    const judul = `REMINDER JADWAL ${labelWaktu.toUpperCase()}`;
+    const tanggalIndo = formatDateIndo(targetDate);
+    const defaultTemplate = ['*{judul}*', '{hari}, {tanggal}', '{piket_section}', '{cuti_section}'].join('\n');
+    const activeTemplate =
+      typeof settings.caption_template === 'string' && settings.caption_template.trim()
+        ? settings.caption_template
+        : defaultTemplate;
+
+    const piketSection =
+      piketLines.length > 0 ? `\n*Guru Piket:*\n${piketLines.join('\n')}` : '';
+    const cutiSection =
+      cutiLines.length > 0 ? `\n*Pengganti Guru Cuti:*\n${cutiLines.join('\n')}` : '';
+
+    const renderedCaption = activeTemplate
+      .replaceAll('{judul}', judul)
+      .replaceAll('{label_waktu}', labelWaktu)
+      .replaceAll('{hari}', HARI_NAMES[dow])
+      .replaceAll('{tanggal}', tanggalIndo)
+      .replaceAll('{sekolah}', schoolName)
+      .replaceAll('{piket}', piketLines.length > 0 ? piketLines.join('\n') : '-')
+      .replaceAll('{piket_section}', piketSection)
+      .replaceAll('{cuti}', cutiLines.length > 0 ? cutiLines.join('\n') : '-')
+      .replaceAll('{cuti_section}', cutiSection)
+      .replace(/\r\n/g, '\n')
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
 
     // Kirim melalui Edge Function send-waha
     const fnRes = await fetch(`${supabaseUrl}/functions/v1/${wahaFnName}`, {
@@ -266,7 +291,7 @@ Deno.serve(async (req) => {
       },
       body: JSON.stringify({
         target: settings.group_chat_id,
-        message: captionParts.join('\n'),
+        message: renderedCaption,
         image: dataUrl,
         filename: `jadwal-${HARI_NAMES[dow].toLowerCase()}-${targetDate}.jpg`,
       }),

@@ -4253,10 +4253,10 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
                     <input
                       type={showNewUserPassword ? 'text' : 'password'}
                       required
-                      minLength={8}
+                      minLength={6}
                       value={newUser.password}
                       onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
-                      placeholder="Min. 8 karakter"
+                      placeholder="Min. 6 karakter"
                       className="w-full rounded-xl border border-slate-300 pl-3 pr-10 py-2 text-xs sm:text-sm min-h-[40px] sm:min-h-[44px]"
                     />
                     <button
@@ -4289,7 +4289,7 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
                 <p className="text-xs text-slate-600">
                   Urutan kolom (dipisah Tab): <code>username</code> (atau email lama), <code>nama</code>, <code>peran</code> (
                   <code>petugas</code>/<code>admin</code>), <code>guru</code> (kode/nama, kosongkan untuk admin), dan{' '}
-                  <code>password</code> (min. 8 karakter).
+                  <code>password</code> (min. 6 karakter).
                 </p>
                 <textarea
                   rows={6}
@@ -4991,10 +4991,10 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
                   <input
                     type="text"
                     required
-                    minLength={8}
+                    minLength={6}
                     value={resetPwdValue}
                     onChange={(e) => setResetPwdValue(e.target.value)}
-                    placeholder="Minimal 8 karakter"
+                    placeholder="Minimal 6 karakter"
                     className="flex-1 min-w-0 rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-mono text-slate-900 focus:border-teal-600 focus:outline-none min-h-[44px]"
                   />
                   <button
@@ -5038,7 +5038,7 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={resetPwdSaving || resetPwdValue.length < 8}
+                  disabled={resetPwdSaving || resetPwdValue.length < 6}
                   className="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-5 py-2.5 text-sm font-medium text-white hover:bg-teal-800 disabled:opacity-50 min-h-[44px]"
                 >
                   <KeyRound className="w-4 h-4" />

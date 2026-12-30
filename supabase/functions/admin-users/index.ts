@@ -197,8 +197,8 @@ Deno.serve(async (req: Request) => {
     if (!peran) {
       return jsonResponse(req, 400, { error: 'Peran harus admin atau petugas.' });
     }
-    if (password.length < 8) {
-      return jsonResponse(req, 400, { error: 'Kata sandi minimal 8 karakter.' });
+    if (password.length < 6) {
+      return jsonResponse(req, 400, { error: 'Kata sandi minimal 6 karakter.' });
     }
     if (peran === 'petugas' && (!guruId || !Number.isInteger(guruId) || guruId <= 0)) {
       return jsonResponse(req, 400, { error: 'Akun Petugas wajib ditautkan ke data guru.' });
@@ -269,8 +269,8 @@ Deno.serve(async (req: Request) => {
     if (!UUID_RE.test(targetId)) {
       return jsonResponse(req, 400, { error: 'ID pengguna tidak valid.' });
     }
-    if (newPassword.length < 8) {
-      return jsonResponse(req, 400, { error: 'Kata sandi baru minimal 8 karakter.' });
+    if (newPassword.length < 6) {
+      return jsonResponse(req, 400, { error: 'Kata sandi baru minimal 6 karakter.' });
     }
 
     const { data: targetProfil } = await adminClient

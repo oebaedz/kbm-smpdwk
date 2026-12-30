@@ -22,7 +22,9 @@ import { triggerDownloadDataUrl } from '../lib/exportUtils.ts';
 import {
   buildDailyReminderCaption,
   dataUrlToBlob,
+  DEFAULT_REMINDER_CAPTION_TEMPLATE,
   loadLogoImage,
+  REMINDER_CAPTION_PLACEHOLDERS,
   renderDailyScheduleImageDataUrl,
 } from '../lib/jadwalDailyImageUtils.ts';
 import {
@@ -253,8 +255,19 @@ export const JadwalReminderView: React.FC<JadwalReminderViewProps> = ({
         piketText: piketSummary?.displayText || '',
         cutiList: useSpecificDate ? cutiList : [],
         labelWaktu: captionLabelWaktu,
+        schoolName: schoolProfile.nama_sekolah,
+        template: settings.caption_template,
       }),
-    [activeHari, useSpecificDate, targetDate, piketSummary, cutiList, captionLabelWaktu]
+    [
+      activeHari,
+      useSpecificDate,
+      targetDate,
+      piketSummary,
+      cutiList,
+      captionLabelWaktu,
+      schoolProfile.nama_sekolah,
+      settings.caption_template,
+    ]
   );
 
   const activeCutiOnDate = useMemo(() => {
@@ -408,6 +421,7 @@ export const JadwalReminderView: React.FC<JadwalReminderViewProps> = ({
         session_name: wahaSettings.session_name || settings.session_name || 'default',
         skip_jumat: settings.skip_jumat,
         skip_libur: settings.skip_libur,
+        caption_template: settings.caption_template,
         cache_updated_at: settings.cache_updated_at,
       });
       toastSuccess('Pengaturan reminder otomatis tersimpan.');
@@ -940,6 +954,69 @@ SELECT cron.schedule(
                 )}
               </select>
             </label>
+          </div>
+
+          {/* Template Caption WA Default (disimpan di database) */}
+          <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-xs font-semibold text-slate-700">
+                Template Caption WA Default{' '}
+                <span className="font-normal text-slate-500">
+                  (dipakai untuk kirim manual &amp; otomatis cron)
+                </span>
+              </label>
+              <button
+                type="button"
+                onClick={() =>
+                  setSettings((prev) => ({
+                    ...prev,
+                    caption_template: DEFAULT_REMINDER_CAPTION_TEMPLATE,
+                  }))
+                }
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-700"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Reset Default
+              </button>
+            </div>
+            {settings.captionColumnAvailable === false && (
+              <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">
+                Jalankan migrasi{' '}
+                <code className="font-mono bg-amber-100/80 px-1 rounded">
+                  supabase/migrations/010_kbm_reminder_caption.sql
+                </code>{' '}
+                agar template caption dapat disimpan ke database.
+              </p>
+            )}
+            <textarea
+              rows={4}
+              value={settings.caption_template}
+              onChange={(e) =>
+                setSettings((prev) => ({ ...prev, caption_template: e.target.value }))
+              }
+              placeholder={DEFAULT_REMINDER_CAPTION_TEMPLATE}
+              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-800 leading-relaxed focus:border-teal-600 focus:outline-none"
+            />
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[10px] font-medium text-slate-500">Sisipkan placeholder:</span>
+              {REMINDER_CAPTION_PLACEHOLDERS.map((ph) => (
+                <button
+                  key={ph.key}
+                  type="button"
+                  title={ph.desc}
+                  onClick={() =>
+                    setSettings((prev) => {
+                      const base = prev.caption_template || DEFAULT_REMINDER_CAPTION_TEMPLATE;
+                      const sep = base.endsWith('\n') || !base.trim() ? '' : '\n';
+                      return { ...prev, caption_template: `${base}${sep}${ph.key}` };
+                    })
+                  }
+                  className="rounded-md border border-teal-200 bg-white hover:bg-teal-50 px-1.5 py-0.5 font-mono text-[10px] text-teal-800"
+                >
+                  {ph.key}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">

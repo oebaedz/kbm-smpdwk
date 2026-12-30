@@ -178,11 +178,11 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                   <input
                     type={showPassword ? 'text' : 'password'}
                     required
-                    minLength={needsAdminSetup ? 8 : 1}
+                    minLength={needsAdminSetup ? 6 : 1}
                     autoComplete={needsAdminSetup ? 'new-password' : 'current-password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder={needsAdminSetup ? 'Minimal 8 karakter' : 'Masukkan kata sandi'}
+                    placeholder={needsAdminSetup ? 'Minimal 6 karakter' : 'Masukkan kata sandi'}
                     className="w-full rounded-xl border border-slate-300 bg-white pl-3.5 pr-11 py-2.5 text-sm text-slate-900 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20 min-h-[44px]"
                   />
                   <button
@@ -212,7 +212,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
               <input
                 type={showPassword ? 'text' : 'password'}
                 required
-                minLength={8}
+                minLength={6}
                 autoComplete="new-password"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}

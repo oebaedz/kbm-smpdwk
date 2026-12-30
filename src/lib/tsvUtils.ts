@@ -910,8 +910,8 @@ export function parseAkunTsv(
       errors.push(`Baris ${lineNum}: peran "${peranRaw}" harus admin atau petugas.`);
       continue;
     }
-    if (password.length < 8) {
-      errors.push(`Baris ${lineNum}: kata sandi minimal 8 karakter.`);
+    if (password.length < 6) {
+      errors.push(`Baris ${lineNum}: kata sandi minimal 6 karakter.`);
       continue;
     }
 

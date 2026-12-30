@@ -808,9 +808,6 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
               </div>
               {!insideGuruGroup && (
                 <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                  <span className="font-mono text-[11px] sm:text-xs text-slate-400 shrink-0">
-                    {row.guru_kode}
-                  </span>
                   <span className="text-[13px] sm:text-base font-semibold text-slate-900 truncate">
                     {row.guru_nama}
                   </span>
@@ -936,18 +933,16 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
                       </option>
                       {piketCandidates.map((g) => (
                         <option key={g.id} value={g.id}>
-                          {g.kode ? `${g.kode} — ` : ''}
                           {g.nama} ({g.jamLabel})
                         </option>
                       ))}
                       {fallbackCandidates.map((g) => (
                         <option key={g.id} value={g.id}>
-                          {g.kode} — {g.nama}
+                          {g.nama}
                         </option>
                       ))}
                       {savedLegacySub && (
                         <option value={savedLegacySub.id}>
-                          {savedLegacySub.kode ? `${savedLegacySub.kode} — ` : ''}
                           {savedLegacySub.nama} (Tersimpan sebelumnya)
                         </option>
                       )}
@@ -1335,9 +1330,6 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
                       )}
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
-                          <span className="font-mono text-[11px] sm:text-xs text-slate-400 shrink-0">
-                            {group.guru_kode}
-                          </span>
                           <span className="text-[13px] sm:text-base font-semibold text-slate-900 truncate">
                             {group.guru_nama}
                           </span>

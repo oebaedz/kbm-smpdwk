@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Archive,
   ArrowLeft,
   ArrowUpDown,
   ChevronLeft,
@@ -62,6 +63,7 @@ import {
   AjukanPengesahanModal,
   type ActiveQrApproval,
 } from './AjukanPengesahanModal.tsx';
+import { ArsipPengesahanPanel } from './ArsipPengesahanPanel.tsx';
 import { PersenColorSettingsModal } from './PersenColorSettingsModal.tsx';
 import { RekapCharts } from './RekapCharts.tsx';
 import { useToast } from './ToastProvider.tsx';
@@ -196,6 +198,7 @@ export const RekapView: React.FC<RekapViewProps> = ({
   );
   const [colorModalOpen, setColorModalOpen] = useState(false);
   const [pengesahanOpen, setPengesahanOpen] = useState(false);
+  const [showArsip, setShowArsip] = useState(false);
   const [activeApproval, setActiveApproval] = useState<ActiveQrApproval | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [exportingJpg, setExportingJpg] = useState(false);
@@ -814,25 +817,61 @@ export const RekapView: React.FC<RekapViewProps> = ({
         <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl self-start">
           <button
             type="button"
-            onClick={() => setMode('all')}
+            onClick={() => {
+              setShowArsip(false);
+              setMode('all');
+            }}
             className={`px-3 sm:px-4 py-1.5 sm:py-2 text-[11px] sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap min-h-[34px] sm:min-h-[38px] ${
-              mode === 'all' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              !showArsip && mode === 'all'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
             }`}
           >
             Semua Guru
           </button>
           <button
             type="button"
-            onClick={() => setMode('single')}
+            onClick={() => {
+              setShowArsip(false);
+              setMode('single');
+            }}
             className={`px-3 sm:px-4 py-1.5 sm:py-2 text-[11px] sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap min-h-[34px] sm:min-h-[38px] ${
-              mode === 'single' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              !showArsip && mode === 'single'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
             }`}
           >
             Per Guru
           </button>
+          {user && (
+            <button
+              type="button"
+              onClick={() => setShowArsip(true)}
+              className={`inline-flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 text-[11px] sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap min-h-[34px] sm:min-h-[38px] ${
+                showArsip
+                  ? 'bg-white text-teal-800 shadow-xs font-semibold'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Archive className="w-3.5 h-3.5 shrink-0" />
+              Arsip QR
+            </button>
+          )}
         </div>
       </div>
 
+      {showArsip && user && (
+        <ArsipPengesahanPanel
+          activeApprovalCode={activeApproval?.status === 'disahkan' ? activeApproval.code : null}
+          onAttachQr={(approval) => {
+            setActiveApproval(approval);
+            setShowArsip(false);
+          }}
+        />
+      )}
+
+      {!showArsip && (
+      <>
       {/* Filter Card */}
       <div className="rounded-2xl border border-slate-200 bg-white p-3 sm:p-4 space-y-2.5 sm:space-y-3">
         {/* Period Mode Selector: Custom | Mingguan (Sabtu-Kamis) | Bulanan (26-25) */}
@@ -1798,6 +1837,8 @@ export const RekapView: React.FC<RekapViewProps> = ({
         <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 text-center text-xs sm:text-sm text-slate-500">
           Memuat data rekapitulasi...
         </div>
+      )}
+      </>
       )}
 
       <PersenColorSettingsModal
