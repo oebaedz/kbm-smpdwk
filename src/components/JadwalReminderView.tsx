@@ -29,16 +29,16 @@ import {
 } from '../lib/jadwalDailyImageUtils.ts';
 import {
   buildEffectiveScheduleMatrix,
-  DEFAULT_JAM_LIST,
   exportJadwalPerKelasPdf,
   loadJadwalPrintMeta,
-  saveJadwalPrintMeta,
+  resolveEffectiveJamList,
   SCHOOL_DAYS,
-  type JamPelajaranRow,
 } from '../lib/jadwalMatrixUtils.ts';
 import {
   DEFAULT_REMINDER_SETTINGS,
   fetchAdminAllJadwal,
+  fetchJadwalSettings,
+  fetchJamMusiman,
   fetchReminderSettings,
   listCachedDailyScheduleImages,
   markReminderCacheUpdated,
@@ -55,12 +55,14 @@ import {
   type CutiPengalihanRow,
   type Guru,
   type JadwalRow,
+  type JamMusimanRow,
   type Kelas,
   type PiketRow,
   type SchoolProfile,
   type SlotP2atqRow,
   type WahaSettings,
 } from '../types/kbm.ts';
+import { JamMusimanManager } from './JamMusimanManager.tsx';
 import { useToast } from './ToastProvider.tsx';
 
 interface JadwalReminderViewProps {
@@ -109,15 +111,6 @@ function formatShortTimestamp(iso: string | null): string {
   }).format(dt);
 }
 
-function isCustomJamList(jamList: JamPelajaranRow[]): boolean {
-  if (jamList.length !== DEFAULT_JAM_LIST.length) return true;
-  return jamList.some(
-    (row, idx) =>
-      row.seninSabtu.trim() !== DEFAULT_JAM_LIST[idx].seninSabtu.trim() ||
-      row.ahad.trim() !== DEFAULT_JAM_LIST[idx].ahad.trim()
-  );
-}
-
 export const JadwalReminderView: React.FC<JadwalReminderViewProps> = ({
   user,
   todayDate,
@@ -134,6 +127,8 @@ export const JadwalReminderView: React.FC<JadwalReminderViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [allJadwal, setAllJadwal] = useState<JadwalRow[]>([]);
   const [meta, setMeta] = useState(() => loadJadwalPrintMeta());
+  const [jamTableAvailable, setJamTableAvailable] = useState(true);
+  const [musimanList, setMusimanList] = useState<JamMusimanRow[]>([]);
   const [logoImage, setLogoImage] = useState<HTMLImageElement | null>(null);
 
   useEffect(() => {
@@ -172,13 +167,21 @@ export const JadwalReminderView: React.FC<JadwalReminderViewProps> = ({
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      setMeta(loadJadwalPrintMeta());
-      const [jadwalRows, remSettings, storageInfo] = await Promise.all([
+      const [jadwalRows, remSettings, storageInfo, dbSettings, musimanRes] = await Promise.all([
         fetchAdminAllJadwal(),
         fetchReminderSettings(),
         listCachedDailyScheduleImages(),
+        fetchJadwalSettings(),
+        fetchJamMusiman(),
       ]);
       setAllJadwal(jadwalRows);
+      setMeta({
+        judul: dbSettings.judul,
+        catatan: dbSettings.catatan,
+        jamList: dbSettings.jamList,
+      });
+      setJamTableAvailable(dbSettings.tableAvailable !== false && musimanRes.tableAvailable);
+      setMusimanList(musimanRes.rows);
       setSettings((prev) => ({
         ...remSettings,
         session_name: remSettings.session_name || wahaSettings.session_name || prev.session_name,
@@ -193,6 +196,24 @@ export const JadwalReminderView: React.FC<JadwalReminderViewProps> = ({
       setLoading(false);
     }
   }, [toastError, wahaSettings.groups, wahaSettings.session_name]);
+
+  const reloadJamData = useCallback(async () => {
+    try {
+      const [dbSettings, musimanRes] = await Promise.all([
+        fetchJadwalSettings(),
+        fetchJamMusiman(),
+      ]);
+      setMeta({
+        judul: dbSettings.judul,
+        catatan: dbSettings.catatan,
+        jamList: dbSettings.jamList,
+      });
+      setJamTableAvailable(dbSettings.tableAvailable !== false && musimanRes.tableAvailable);
+      setMusimanList(musimanRes.rows);
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : 'Gagal menyegarkan data jam pelajaran.');
+    }
+  }, [toastError]);
 
   useEffect(() => {
     loadData();
@@ -220,19 +241,29 @@ export const JadwalReminderView: React.FC<JadwalReminderViewProps> = ({
     [allJadwal, slotP2atqList, kelasList, guruList, piketList, effectiveAsOfDate]
   );
 
+  const effectiveJam = useMemo(
+    () => resolveEffectiveJamList(useSpecificDate ? targetDate : todayDate, meta.jamList, musimanList),
+    [useSpecificDate, targetDate, todayDate, meta.jamList, musimanList]
+  );
+
+  const effectiveMeta = useMemo(
+    () => ({ ...meta, jamList: effectiveJam.jamList }),
+    [meta, effectiveJam.jamList]
+  );
+
   const previewDataUrl = useMemo(() => {
     if (activeHari === 5 || matrix.regulerClasses.length === 0) return '';
     return renderDailyScheduleImageDataUrl({
       matrix,
       hari: activeHari,
-      meta,
+      meta: effectiveMeta,
       schoolProfile,
       logoImage,
       targetDate: useSpecificDate ? targetDate : undefined,
       cutiList: useSpecificDate ? cutiList : [],
       showP2atqTeachers: false,
     });
-  }, [activeHari, matrix, meta, schoolProfile, logoImage, useSpecificDate, targetDate, cutiList]);
+  }, [activeHari, matrix, effectiveMeta, schoolProfile, logoImage, useSpecificDate, targetDate, cutiList]);
 
   const piketSummary = useMemo(
     () => matrix.piketByDay.find((p) => p.hari === activeHari),
@@ -246,6 +277,18 @@ export const JadwalReminderView: React.FC<JadwalReminderViewProps> = ({
     return undefined;
   }, [useSpecificDate, targetDate, todayDate]);
 
+  const jamInfoText = useMemo(() => {
+    const m = effectiveJam.activeMusiman;
+    if (!m || !Array.isArray(m.jam_list) || m.jam_list.length === 0) return '';
+    const pickTime = (slot?: { seninSabtu?: string; ahad?: string }) =>
+      activeHari === 0 ? slot?.ahad || slot?.seninSabtu || '' : slot?.seninSabtu || slot?.ahad || '';
+    const startPart = pickTime(m.jam_list[0]).split(/[–-]/)[0]?.trim() || '';
+    const endParts = pickTime(m.jam_list[m.jam_list.length - 1]).split(/[–-]/);
+    const endPart = (endParts[1] || endParts[0] || '').trim();
+    const rangeStr = startPart && endPart ? `${startPart}–${endPart}` : '';
+    return `⏰ *Jam Khusus (${m.nama})*${rangeStr ? `: ${rangeStr}` : ''}`;
+  }, [effectiveJam.activeMusiman, activeHari]);
+
   const captionText = useMemo(
     () =>
       buildDailyReminderCaption({
@@ -257,6 +300,7 @@ export const JadwalReminderView: React.FC<JadwalReminderViewProps> = ({
         labelWaktu: captionLabelWaktu,
         schoolName: schoolProfile.nama_sekolah,
         template: settings.caption_template,
+        jamInfoText,
       }),
     [
       activeHari,
@@ -267,6 +311,7 @@ export const JadwalReminderView: React.FC<JadwalReminderViewProps> = ({
       captionLabelWaktu,
       schoolProfile.nama_sekolah,
       settings.caption_template,
+      jamInfoText,
     ]
   );
 
@@ -305,7 +350,7 @@ export const JadwalReminderView: React.FC<JadwalReminderViewProps> = ({
       await exportJadwalPerKelasPdf({
         matrix,
         schoolProfile,
-        meta,
+        meta: effectiveMeta,
         printDate: todayDate,
       });
       toastSuccess(`PDF jadwal per kelas (${matrix.regulerClasses.length} halaman) berhasil diunduh.`);
@@ -377,7 +422,7 @@ export const JadwalReminderView: React.FC<JadwalReminderViewProps> = ({
       const resolvedLogo = logoImage || (await loadLogoImage(schoolProfile.logo_url));
 
       for (const dow of SCHOOL_DAYS) {
-        setUploadProgress(`Merender & mengunggah ${HARI_NAMES[dow]}...`);
+        setUploadProgress(`Merender & mengunggah ${HARI_NAMES[dow]} (Normal)...`);
         const dataUrl = renderDailyScheduleImageDataUrl({
           matrix: evergreenMatrix,
           hari: dow,
@@ -393,13 +438,41 @@ export const JadwalReminderView: React.FC<JadwalReminderViewProps> = ({
         await uploadDailyScheduleImage(dow, blob);
       }
 
+      // Render & unggah gambar khusus untuk Jam Musiman aktif / mendatang
+      const activeOrUpcomingMusiman = musimanList.filter(
+        (m) => m.aktif && m.tanggal_selesai >= todayDate && m.jam_list.length > 0
+      );
+      for (const musiman of activeOrUpcomingMusiman) {
+        const musimanMeta = { ...meta, jamList: musiman.jam_list };
+        for (const dow of SCHOOL_DAYS) {
+          setUploadProgress(`Merender ${HARI_NAMES[dow]} (${musiman.nama})...`);
+          const dataUrl = renderDailyScheduleImageDataUrl({
+            matrix: evergreenMatrix,
+            hari: dow,
+            meta: musimanMeta,
+            schoolProfile,
+            logoImage: resolvedLogo,
+            targetDate: undefined,
+            cutiList: [],
+            showP2atqTeachers: false,
+          });
+          if (!dataUrl) continue;
+          const blob = dataUrlToBlob(dataUrl);
+          await uploadDailyScheduleImage(dow, blob, musiman.id);
+        }
+      }
+
       const nowIso = new Date().toISOString();
       await markReminderCacheUpdated(nowIso);
       const storageInfo = await listCachedDailyScheduleImages();
       setBucketAvailable(storageInfo.bucketAvailable);
       setCachedImages(storageInfo.items);
       setSettings((prev) => ({ ...prev, cache_updated_at: nowIso }));
-      toastSuccess('6 gambar jadwal harian (Sabtu–Kamis) berhasil diperbarui ke Storage.');
+      const extraInfo =
+        activeOrUpcomingMusiman.length > 0
+          ? ` + ${activeOrUpcomingMusiman.length} set gambar Jam Musiman`
+          : '';
+      toastSuccess(`6 gambar jadwal harian (Sabtu–Kamis)${extraInfo} berhasil diperbarui ke Storage.`);
     } catch (err) {
       toastError(err instanceof Error ? err.message : 'Gagal memperbarui gambar harian ke Storage.');
     } finally {
@@ -579,16 +652,24 @@ SELECT cron.schedule(
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 min-h-[32px]"
             >
               <Settings2 className="w-3.5 h-3.5 text-teal-700" />
-              Atur Jam Pelajaran
+              Atur Jam &amp; Musiman
               {showJamEditor ? (
                 <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
               ) : (
                 <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
               )}
             </button>
-            {isCustomJamList(meta.jamList) && (
+            {effectiveJam.activeMusiman ? (
+              <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                Jam Musiman: {effectiveJam.activeMusiman.nama} ({effectiveJam.jamList[0]?.seninSabtu || '-'})
+              </span>
+            ) : !jamTableAvailable ? (
               <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
-                Jam khusus aktif ({meta.jamList[0]?.seninSabtu || '-'})
+                Jam masih lokal (jalankan migrasi 013)
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                Jam Normal (DB: {meta.jamList[0]?.seninSabtu || '-'})
               </span>
             )}
           </div>
@@ -600,107 +681,19 @@ SELECT cron.schedule(
         </div>
 
         {showJamEditor && (
-          <div className="rounded-xl border border-teal-200 bg-teal-50/40 p-3.5 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-              <div>
-                <p className="text-xs font-bold text-slate-900">
-                  Pengaturan Jam Pelajaran (tersinkron dengan Matriks &amp; Ekspor)
-                </p>
-                <p className="text-[11px] text-slate-600 mt-0.5">
-                  Ubah jam sementara (mis. bulan ini maju mulai 08.45), lalu simpan &amp; klik <strong>Perbarui 6 Gambar Harian</strong> bila memakai cron otomatis.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const matchedAhad = meta.jamList.map((jr) => ({
-                      ...jr,
-                      seninSabtu: jr.ahad,
-                    }));
-                    const nextMeta = { ...meta, jamList: matchedAhad };
-                    setMeta(nextMeta);
-                    saveJadwalPrintMeta(nextMeta);
-                    toastSuccess('Jam Sen–Sab disamakan dengan jam hari Ahad (08.45–12.20).');
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg border border-teal-300 bg-white hover:bg-teal-50 px-2.5 py-1.5 text-[11px] font-semibold text-teal-800"
-                >
-                  <Clock className="w-3 h-3" />
-                  Maju = Ahad (08.45–12.20)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const nextMeta = {
-                      ...meta,
-                      jamList: DEFAULT_JAM_LIST.map((jr) => ({ ...jr })),
-                    };
-                    setMeta(nextMeta);
-                    saveJadwalPrintMeta(nextMeta);
-                    toastSuccess('Jam pelajaran dikembalikan ke jadwal normal (09.45).');
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  Normal (09.45)
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-              {meta.jamList.map((jr, idx) => (
-                <div
-                  key={`${jr.jam}-${idx}`}
-                  className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px]"
-                >
-                  <span className="w-5 text-center font-bold text-slate-700 shrink-0">{jr.jam}</span>
-                  <div className="flex-1 min-w-0">
-                    <span className="block text-[9px] text-slate-400 leading-none mb-0.5">Sen–Sab</span>
-                    <input
-                      type="text"
-                      value={jr.seninSabtu}
-                      onChange={(e) => {
-                        const nextList = [...meta.jamList];
-                        nextList[idx] = { ...nextList[idx], seninSabtu: e.target.value };
-                        setMeta({ ...meta, jamList: nextList });
-                      }}
-                      placeholder="08.45–09.10"
-                      className="w-full min-w-0 rounded border border-slate-200 px-1.5 py-0.5 font-mono text-[10px] text-slate-800"
-                    />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <span className="block text-[9px] text-slate-400 leading-none mb-0.5">Ahad</span>
-                    <input
-                      type="text"
-                      value={jr.ahad}
-                      onChange={(e) => {
-                        const nextList = [...meta.jamList];
-                        nextList[idx] = { ...nextList[idx], ahad: e.target.value };
-                        setMeta({ ...meta, jamList: nextList });
-                      }}
-                      placeholder="08.45–09.10"
-                      className="w-full min-w-0 rounded border border-slate-200 px-1.5 py-0.5 font-mono text-[10px] text-slate-800"
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={() => {
-                  saveJadwalPrintMeta(meta);
-                  setShowJamEditor(false);
-                  toastSuccess('Pengaturan jam pelajaran disimpan dan diterapkan.');
-                }}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 px-3.5 py-1.5 text-xs font-semibold text-white"
-              >
-                <Save className="w-3.5 h-3.5" />
-                Simpan Jam
-              </button>
-            </div>
-          </div>
+          <JamMusimanManager
+            user={user}
+            todayDate={todayDate}
+            judul={meta.judul}
+            catatan={meta.catatan}
+            defaultJamList={meta.jamList}
+            musimanList={musimanList}
+            tableAvailable={jamTableAvailable}
+            onDefaultChanged={(nextJamList) => setMeta({ ...meta, jamList: nextJamList })}
+            onMusimanChanged={reloadJamData}
+            compact
+            onClose={() => setShowJamEditor(false)}
+          />
         )}
 
         {/* Pratinjau Gambar */}

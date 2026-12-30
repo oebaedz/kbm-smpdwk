@@ -121,21 +121,41 @@ export function renderDailyScheduleImageDataUrl(
   const classes = matrix.regulerClasses;
   const maxJam = matrix.maxJam;
 
-  // Map guru cuti aktif pada targetDate
-  const activeCutiByGuruId = new Map<
+  // Map guru cuti aktif pada targetDate (default & override khusus kelas)
+  const activeCutiDefault = new Map<
     number,
-    { penggantiNama: string; cutiNama: string }
+    { penggantiNama: string; cutiNama: string; kelasNama?: string }
   >();
+  const activeCutiByClass = new Map<
+    string,
+    { penggantiNama: string; cutiNama: string; kelasNama?: string }
+  >();
+  const activeCutiEntries: Array<{
+    penggantiNama: string;
+    cutiNama: string;
+    kelasNama?: string;
+  }> = [];
   if (targetDate) {
     for (const c of cutiList) {
       if (c.tanggal_mulai <= targetDate && c.tanggal_selesai >= targetDate) {
-        activeCutiByGuruId.set(c.guru_cuti_id, {
+        const entry = {
           penggantiNama: c.pengganti_guru_nama || 'Pengganti',
           cutiNama: c.guru_cuti_nama || 'Guru',
-        });
+          kelasNama: c.kelas_id && c.kelas_nama ? c.kelas_nama : undefined,
+        };
+        if (c.kelas_id && c.kelas_id > 0) {
+          activeCutiByClass.set(`${c.guru_cuti_id}|${c.kelas_id}`, entry);
+        } else {
+          activeCutiDefault.set(c.guru_cuti_id, entry);
+        }
+        activeCutiEntries.push(entry);
       }
     }
   }
+  const resolveActiveCuti = (guruId: number | null | undefined, kelasId: number) => {
+    if (!guruId) return undefined;
+    return activeCutiByClass.get(`${guruId}|${kelasId}`) ?? activeCutiDefault.get(guruId);
+  };
 
   // Kelompokkan kelas reguler menjadi pasangan 2 kelas per blok (seperti Gambar 1)
   const pairs: Array<[typeof classes[number], (typeof classes[number]) | null]> = [];
@@ -164,7 +184,7 @@ export function renderDailyScheduleImageDataUrl(
 
   const piketSummary = matrix.piketByDay.find((p) => p.hari === hari);
   const piketFooterH = 50;
-  const cutiFooterCount = activeCutiByGuruId.size;
+  const cutiFooterCount = activeCutiEntries.length;
   const cutiFooterH = cutiFooterCount > 0 ? 28 + cutiFooterCount * 19 : 0;
 
   const logicalH =
@@ -363,7 +383,7 @@ export function renderDailyScheduleImageDataUrl(
         }
 
         // Jadwal reguler — warna guru seperti Gambar 2!
-        const cutiInfo = cell.guru_id ? activeCutiByGuruId.get(cell.guru_id) : undefined;
+        const cutiInfo = resolveActiveCuti(cell.guru_id, kelasObj.id);
         ctx.fillStyle = cell.hasConflict ? '#fecaca' : cell.bgHex;
         ctx.fillRect(cx, ry, classColW, rowH);
 
@@ -465,8 +485,13 @@ export function renderDailyScheduleImageDataUrl(
     let cy = y + 35;
     ctx.font = `600 12px ${fontStack}`;
     ctx.fillStyle = '#312e81';
-    for (const info of activeCutiByGuruId.values()) {
-      ctx.fillText(`• ${info.cutiNama}  →  digantikan oleh ${info.penggantiNama}`, padX + 20, cy);
+    for (const info of activeCutiEntries) {
+      const scope = info.kelasNama ? ` (Khusus ${info.kelasNama})` : '';
+      ctx.fillText(
+        `• ${info.cutiNama}${scope}  →  digantikan oleh ${info.penggantiNama}`,
+        padX + 20,
+        cy
+      );
       cy += 19;
     }
   }
@@ -486,6 +511,7 @@ export const REMINDER_CAPTION_PLACEHOLDERS = [
   { key: '{hari}', desc: 'Nama hari (Sabtu–Kamis)' },
   { key: '{tanggal}', desc: 'Tanggal lengkap' },
   { key: '{sekolah}', desc: 'Nama sekolah' },
+  { key: '{jam_info}', desc: 'Blok jam khusus saat Jam Musiman aktif' },
   { key: '{piket}', desc: 'Daftar guru piket' },
   { key: '{piket_section}', desc: 'Blok *Guru Piket:* otomatis' },
   { key: '{cuti}', desc: 'Daftar guru cuti & pengganti' },
@@ -501,6 +527,7 @@ export function buildDailyReminderCaption(params: {
   labelWaktu?: 'Hari Ini' | 'Besok';
   schoolName?: string;
   template?: string;
+  jamInfoText?: string;
 }): string {
   const {
     hari,
@@ -511,6 +538,7 @@ export function buildDailyReminderCaption(params: {
     labelWaktu,
     schoolName = '',
     template = '',
+    jamInfoText = '',
   } = params;
 
   const judul = labelWaktu
@@ -539,7 +567,8 @@ export function buildDailyReminderCaption(params: {
       (c) => c.tanggal_mulai <= targetDate && c.tanggal_selesai >= targetDate
     );
     for (const c of activeCuti) {
-      cutiLines.push(`• Cuti: ${c.guru_cuti_nama || 'Guru'}`);
+      const scope = c.kelas_id && c.kelas_nama ? ` (Khusus ${c.kelas_nama})` : '';
+      cutiLines.push(`• Cuti: ${c.guru_cuti_nama || 'Guru'}${scope}`);
       cutiLines.push(`  Pengganti: ${c.pengganti_guru_nama || '-'}`);
     }
   }
@@ -550,6 +579,7 @@ export function buildDailyReminderCaption(params: {
     piketLines.length > 0 ? `\n*Guru Piket:*\n${piketLines.join('\n')}` : '';
   const cutiSection =
     cutiLines.length > 0 ? `\n*Pengganti Guru Cuti:*\n${cutiLines.join('\n')}` : '';
+  const hasJamPlaceholder = activeTemplate.includes('{jam_info}');
 
   let rendered = activeTemplate
     .replaceAll('{judul}', judul)
@@ -557,6 +587,7 @@ export function buildDailyReminderCaption(params: {
     .replaceAll('{hari}', HARI_NAMES[hari])
     .replaceAll('{tanggal}', tanggalReplacement)
     .replaceAll('{sekolah}', schoolName.trim())
+    .replaceAll('{jam_info}', jamInfoText)
     .replaceAll('{piket}', piketLines.length > 0 ? piketLines.join('\n') : '-')
     .replaceAll('{piket_section}', piketSection)
     .replaceAll('{cuti}', cutiLines.length > 0 ? cutiLines.join('\n') : '-')
@@ -570,11 +601,17 @@ export function buildDailyReminderCaption(params: {
     );
   }
 
-  return rendered
+  rendered = rendered
     .replace(/\r\n/g, '\n')
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+
+  if (jamInfoText && !hasJamPlaceholder) {
+    rendered = `${rendered}\n\n${jamInfoText}`;
+  }
+
+  return rendered;
 }
 
 export function dataUrlToBlob(dataUrl: string): Blob {

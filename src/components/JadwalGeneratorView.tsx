@@ -23,8 +23,8 @@ import {
   type LoadMappingItem,
 } from '../lib/jadwalGenerator.ts';
 import {
-  getGuruColor,
   indexToAlphaCode,
+  resolveGuruColors,
   SCHOOL_DAYS,
 } from '../lib/jadwalMatrixUtils.ts';
 import {
@@ -412,7 +412,7 @@ export const JadwalGeneratorView: React.FC<JadwalGeneratorViewProps> = ({
     );
     const map = new Map<number, { kg: string; bg: string; text: string }>();
     ids.forEach((gid, idx) => {
-      const color = getGuruColor(idx);
+      const color = resolveGuruColors(guruById.get(gid), idx);
       map.set(gid, { kg: indexToAlphaCode(idx), bg: color.bg, text: color.text });
     });
     return map;

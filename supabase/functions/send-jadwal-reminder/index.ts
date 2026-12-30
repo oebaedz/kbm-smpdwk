@@ -183,20 +183,84 @@ Deno.serve(async (req) => {
       });
     }
 
-    // Ambil gambar pre-rendered dari Storage bucket "jadwal-harian"
-    const filePath = `hari-${dow}.jpg`;
-    const { data: fileBlob, error: dlErr } = await admin.storage
-      .from('jadwal-harian')
-      .download(filePath);
+    // Cek apakah ada Jam Musiman aktif untuk targetDate (mis. Ramadhan / Ujian)
+    let activeMusiman: {
+      id: number;
+      nama: string;
+      jam_list?: Array<{ jam?: string; seninSabtu?: string; ahad?: string }>;
+      keterangan?: string;
+    } | null = null;
+    try {
+      const { data: musimanRows, error: musErr } = await admin
+        .from('kbm_jam_musiman')
+        .select('id, nama, tanggal_mulai, tanggal_selesai, jam_list, keterangan')
+        .eq('aktif', true)
+        .lte('tanggal_mulai', targetDate)
+        .gte('tanggal_selesai', targetDate)
+        .order('tanggal_mulai', { ascending: false })
+        .order('tanggal_selesai', { ascending: true });
+      if (!musErr && Array.isArray(musimanRows) && musimanRows.length > 0) {
+        activeMusiman = musimanRows[0];
+      }
+    } catch {
+      // Tabel opsional (migrasi 013)
+    }
 
-    if (dlErr || !fileBlob) {
-      throw new Error(
-        `Gambar "${filePath}" belum ada di Storage. Klik "Perbarui 6 Gambar Harian" di menu Admin → Jadwal → Reminder & Harian.`
-      );
+    // Ambil gambar pre-rendered dari Storage bucket "jadwal-harian"
+    // Jika Jam Musiman aktif, prioritaskan gambar khusus musiman/{id}/hari-{dow}.jpg
+    let filePath = `hari-${dow}.jpg`;
+    let usedMusimanImage = false;
+    let fileBlob: Blob | null = null;
+
+    if (activeMusiman) {
+      const musimanPath = `musiman/${activeMusiman.id}/hari-${dow}.jpg`;
+      const { data: mBlob, error: mErr } = await admin.storage
+        .from('jadwal-harian')
+        .download(musimanPath);
+      if (!mErr && mBlob) {
+        filePath = musimanPath;
+        fileBlob = mBlob;
+        usedMusimanImage = true;
+      }
+    }
+
+    if (!fileBlob) {
+      const { data: defaultBlob, error: dlErr } = await admin.storage
+        .from('jadwal-harian')
+        .download(`hari-${dow}.jpg`);
+      if (dlErr || !defaultBlob) {
+        throw new Error(
+          `Gambar "hari-${dow}.jpg" belum ada di Storage. Klik "Perbarui Gambar Harian" di menu Admin → Jadwal → Reminder & Harian.`
+        );
+      }
+      fileBlob = defaultBlob;
     }
 
     const base64 = arrayBufferToBase64(await fileBlob.arrayBuffer());
     const dataUrl = `data:image/jpeg;base64,${base64}`;
+
+    // Siapkan catatan jam khusus bila ada Jam Musiman aktif
+    let jamInfoText = '';
+    if (activeMusiman) {
+      const list = Array.isArray(activeMusiman.jam_list) ? activeMusiman.jam_list : [];
+      const firstSlot = list[0];
+      const lastSlot = list[list.length - 1];
+      const pickTime = (slot?: { seninSabtu?: string; ahad?: string }) =>
+        dow === 0 ? slot?.ahad || slot?.seninSabtu || '' : slot?.seninSabtu || slot?.ahad || '';
+      const startPart = pickTime(firstSlot).split(/[–-]/)[0]?.trim() || '';
+      const endParts = pickTime(lastSlot).split(/[–-]/);
+      const endPart = (endParts[1] || endParts[0] || '').trim();
+      const rangeStr = startPart && endPart ? `${startPart}–${endPart}` : '';
+      jamInfoText = `⏰ *Jam Khusus (${activeMusiman.nama})*${rangeStr ? `: ${rangeStr}` : ''}`;
+      if (!usedMusimanImage && list.length > 0) {
+        const detailLines = list
+          .map((jr) => `  Jam ${jr.jam}: ${pickTime(jr)}`)
+          .filter((s) => !s.endsWith(': '));
+        if (detailLines.length > 0) {
+          jamInfoText += `\n${detailLines.join('\n')}`;
+        }
+      }
+    }
 
     // Ambil daftar guru piket aktif untuk caption
     const { data: piketRows } = await admin
@@ -226,20 +290,33 @@ Deno.serve(async (req) => {
 
     // Ambil info guru cuti & pengganti aktif pada targetDate (bila tabel ada)
     let cutiLines: string[] = [];
-    const { data: cutiRows } = await admin
+    let { data: cutiRows, error: cutiErr } = await admin
       .from('kbm_cuti_pengalihan')
       .select(
-        'keterangan, guru_cuti:kbm_guru!kbm_cuti_pengalihan_guru_cuti_id_fkey(nama), pengganti:kbm_guru!kbm_cuti_pengalihan_pengganti_guru_id_fkey(nama)'
+        'keterangan, kelas_id, kelas:kbm_kelas(nama), guru_cuti:kbm_guru!kbm_cuti_pengalihan_guru_cuti_id_fkey(nama), pengganti:kbm_guru!kbm_cuti_pengalihan_pengganti_guru_id_fkey(nama)'
       )
       .lte('tanggal_mulai', targetDate)
       .gte('tanggal_selesai', targetDate);
+
+    if (cutiErr && (cutiErr.message || '').toLowerCase().includes('kelas_id')) {
+      const retry = await admin
+        .from('kbm_cuti_pengalihan')
+        .select(
+          'keterangan, guru_cuti:kbm_guru!kbm_cuti_pengalihan_guru_cuti_id_fkey(nama), pengganti:kbm_guru!kbm_cuti_pengalihan_pengganti_guru_id_fkey(nama)'
+        )
+        .lte('tanggal_mulai', targetDate)
+        .gte('tanggal_selesai', targetDate);
+      cutiRows = retry.data as typeof cutiRows;
+    }
 
     if (Array.isArray(cutiRows) && cutiRows.length > 0) {
       cutiLines = cutiRows.flatMap((c) => {
         const gc = c.guru_cuti as { nama?: string } | null;
         const gp = c.pengganti as { nama?: string } | null;
+        const kl = (c as { kelas?: { nama?: string } | null }).kelas;
+        const kelasSuffix = kl?.nama ? ` (Khusus ${kl.nama})` : '';
         return [
-          `• Cuti: ${gc?.nama || 'Guru'}`,
+          `• Cuti: ${gc?.nama || 'Guru'}${kelasSuffix}`,
           `  Pengganti: ${gp?.nama || '-'}`,
         ];
       });
@@ -266,13 +343,15 @@ Deno.serve(async (req) => {
       piketLines.length > 0 ? `\n*Guru Piket:*\n${piketLines.join('\n')}` : '';
     const cutiSection =
       cutiLines.length > 0 ? `\n*Pengganti Guru Cuti:*\n${cutiLines.join('\n')}` : '';
+    const hasJamPlaceholder = activeTemplate.includes('{jam_info}');
 
-    const renderedCaption = activeTemplate
+    let renderedCaption = activeTemplate
       .replaceAll('{judul}', judul)
       .replaceAll('{label_waktu}', labelWaktu)
       .replaceAll('{hari}', HARI_NAMES[dow])
       .replaceAll('{tanggal}', tanggalIndo)
       .replaceAll('{sekolah}', schoolName)
+      .replaceAll('{jam_info}', jamInfoText)
       .replaceAll('{piket}', piketLines.length > 0 ? piketLines.join('\n') : '-')
       .replaceAll('{piket_section}', piketSection)
       .replaceAll('{cuti}', cutiLines.length > 0 ? cutiLines.join('\n') : '-')
@@ -281,6 +360,10 @@ Deno.serve(async (req) => {
       .replace(/[ \t]+\n/g, '\n')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
+
+    if (jamInfoText && !hasJamPlaceholder) {
+      renderedCaption = `${renderedCaption}\n\n${jamInfoText}`;
+    }
 
     // Kirim melalui Edge Function send-waha
     const fnRes = await fetch(`${supabaseUrl}/functions/v1/${wahaFnName}`, {

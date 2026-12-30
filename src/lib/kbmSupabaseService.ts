@@ -14,6 +14,10 @@ import {
   type DokumenPengesahanRingkasanItem,
   type Guru,
   type JadwalRow,
+  type JadwalSettingsDb,
+  type JamMusimanRow,
+  type JamPelajaranRow,
+  type KalenderAbsensiDay,
   type Kelas,
   type LiburRow,
   type LogEntry,
@@ -26,6 +30,12 @@ import {
   type WahaGroup,
   type WahaSettings,
 } from '../types/kbm.ts';
+import {
+  DEFAULT_JAM_LIST,
+  getJamMusimanStoragePath,
+  loadJadwalPrintMeta,
+  saveJadwalPrintMeta,
+} from './jadwalMatrixUtils.ts';
 
 function unwrapError(err: unknown, fallback: string): never {
   if (err && typeof err === 'object' && 'message' in err) {
@@ -222,13 +232,22 @@ export async function signOutUser(): Promise<void> {
 // PUBLIC READS (BERITA ACARA, REKAP, MASTER PUBLIK)
 // ========================
 export async function fetchPublicGuru(): Promise<Guru[]> {
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from('kbm_guru_publik')
-    .select('id, kode, nama, aktif')
+    .select('id, kode, nama, aktif, warna')
     .order('aktif', { ascending: false })
     .order('nama', { ascending: true });
+  if (error && (error.message || '').toLowerCase().includes('warna')) {
+    const retry = await supabase
+      .from('kbm_guru_publik')
+      .select('id, kode, nama, aktif')
+      .order('aktif', { ascending: false })
+      .order('nama', { ascending: true });
+    data = retry.data as typeof data;
+    error = retry.error;
+  }
   if (error) unwrapError(error, 'Gagal memuat daftar guru.');
-  return (data || []) as Guru[];
+  return ((data || []) as Guru[]).map((g) => ({ ...g, warna: g.warna || '' }));
 }
 
 export async function fetchPublicKelas(): Promise<Kelas[]> {
@@ -737,14 +756,23 @@ async function writeAdminLog(
 }
 
 export async function fetchAdminGuru(): Promise<Guru[]> {
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from('kbm_guru')
-    .select('id, kode, nama, aktif, kbm_guru_privat(nomor_hp)')
+    .select('id, kode, nama, aktif, warna, kbm_guru_privat(nomor_hp)')
     .order('aktif', { ascending: false })
     .order('kode', { ascending: true });
+  if (error && (error.message || '').toLowerCase().includes('warna')) {
+    const retry = await supabase
+      .from('kbm_guru')
+      .select('id, kode, nama, aktif, kbm_guru_privat(nomor_hp)')
+      .order('aktif', { ascending: false })
+      .order('kode', { ascending: true });
+    data = retry.data as typeof data;
+    error = retry.error;
+  }
   if (error) unwrapError(error, 'Gagal memuat master guru.');
 
-  return (data || []).map((row) => {
+  return ((data || []) as Array<Record<string, unknown>>).map((row) => {
     const priv = row.kbm_guru_privat as { nomor_hp?: string } | { nomor_hp?: string }[] | null;
     const hp = Array.isArray(priv) ? priv[0]?.nomor_hp : priv?.nomor_hp;
     return {
@@ -752,23 +780,39 @@ export async function fetchAdminGuru(): Promise<Guru[]> {
       kode: row.kode as string,
       nama: row.nama as string,
       aktif: Boolean(row.aktif),
+      warna: typeof row.warna === 'string' ? row.warna : '',
       nomor_hp: hp || '',
     };
   });
 }
 
+function normalizeGuruWarna(raw?: string): string {
+  const clean = (raw || '').trim();
+  return /^#[0-9a-fA-F]{6}$/.test(clean) ? clean.toLowerCase() : '';
+}
+
 export async function createAdminGuru(
   user: AuthUser,
-  input: { kode: string; nama: string; nomor_hp: string }
+  input: { kode: string; nama: string; nomor_hp: string; warna?: string }
 ): Promise<void> {
   const cleanKode = input.kode.trim().toUpperCase();
   const cleanNama = input.nama.trim();
-  const { data, error } = await supabase
+  const cleanWarna = normalizeGuruWarna(input.warna);
+  let { data, error } = await supabase
     .from('kbm_guru')
-    .insert({ kode: cleanKode, nama: cleanNama, aktif: true })
+    .insert({ kode: cleanKode, nama: cleanNama, aktif: true, warna: cleanWarna })
     .select('id')
     .single();
-  if (error) unwrapError(error, 'Gagal menambah guru (kode mungkin sudah digunakan).');
+  if (error && (error.message || '').toLowerCase().includes('warna')) {
+    const retry = await supabase
+      .from('kbm_guru')
+      .insert({ kode: cleanKode, nama: cleanNama, aktif: true })
+      .select('id')
+      .single();
+    data = retry.data;
+    error = retry.error;
+  }
+  if (error || !data) unwrapError(error, 'Gagal menambah guru (kode mungkin sudah digunakan).');
 
   const id = data.id as number;
   await supabase
@@ -779,21 +823,35 @@ export async function createAdminGuru(
     id,
     kode: cleanKode,
     nama: cleanNama,
+    warna: cleanWarna,
   });
 }
 
 export async function updateAdminGuru(
   user: AuthUser,
   id: number,
-  patch: { aktif?: boolean; nomor_hp?: string; nama?: string; kode?: string }
+  patch: { aktif?: boolean; nomor_hp?: string; nama?: string; kode?: string; warna?: string }
 ): Promise<void> {
-  if (patch.aktif !== undefined || patch.nama !== undefined || patch.kode !== undefined) {
+  if (
+    patch.aktif !== undefined ||
+    patch.nama !== undefined ||
+    patch.kode !== undefined ||
+    patch.warna !== undefined
+  ) {
     const updateObj: Record<string, unknown> = {};
     if (patch.aktif !== undefined) updateObj.aktif = patch.aktif;
     if (patch.nama !== undefined) updateObj.nama = patch.nama.trim();
     if (patch.kode !== undefined) updateObj.kode = patch.kode.trim().toUpperCase();
+    if (patch.warna !== undefined) updateObj.warna = normalizeGuruWarna(patch.warna);
     const { error } = await supabase.from('kbm_guru').update(updateObj).eq('id', id);
-    if (error) unwrapError(error, 'Gagal memperbarui data guru.');
+    if (error) {
+      if ((error.message || '').toLowerCase().includes('warna') && patch.warna !== undefined) {
+        throw new Error(
+          'Jalankan migrasi supabase/migrations/012_kbm_guru_warna.sql terlebih dahulu untuk menyimpan warna global guru.'
+        );
+      }
+      unwrapError(error, 'Gagal memperbarui data guru.');
+    }
   }
 
   if (patch.nomor_hp !== undefined) {
@@ -1428,13 +1486,26 @@ export async function deleteAdminLibur(user: AuthUser, id: number): Promise<void
 // CUTI & PENGALIHAN PENGGANTI TETAP
 // ========================
 export async function fetchAdminCutiPengalihan(): Promise<CutiPengalihanRow[]> {
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from('kbm_cuti_pengalihan')
     .select(
-      'id, guru_cuti_id, pengganti_guru_id, tanggal_mulai, tanggal_selesai, keterangan, guru_cuti:kbm_guru!kbm_cuti_pengalihan_guru_cuti_id_fkey(kode, nama), pengganti_guru:kbm_guru!kbm_cuti_pengalihan_pengganti_guru_id_fkey(kode, nama)'
+      'id, guru_cuti_id, kelas_id, pengganti_guru_id, tanggal_mulai, tanggal_selesai, keterangan, guru_cuti:kbm_guru!kbm_cuti_pengalihan_guru_cuti_id_fkey(kode, nama), pengganti_guru:kbm_guru!kbm_cuti_pengalihan_pengganti_guru_id_fkey(kode, nama), kelas:kbm_kelas(nama)'
     )
     .order('tanggal_selesai', { ascending: false })
     .order('tanggal_mulai', { ascending: false });
+
+  // Fallback jika migrasi 011 (kolom kelas_id) belum dijalankan
+  if (error && (error.message || '').toLowerCase().includes('kelas_id')) {
+    const retry = await supabase
+      .from('kbm_cuti_pengalihan')
+      .select(
+        'id, guru_cuti_id, pengganti_guru_id, tanggal_mulai, tanggal_selesai, keterangan, guru_cuti:kbm_guru!kbm_cuti_pengalihan_guru_cuti_id_fkey(kode, nama), pengganti_guru:kbm_guru!kbm_cuti_pengalihan_pengganti_guru_id_fkey(kode, nama)'
+      )
+      .order('tanggal_selesai', { ascending: false })
+      .order('tanggal_mulai', { ascending: false });
+    data = retry.data as typeof data;
+    error = retry.error;
+  }
 
   if (error) {
     // Jika migrasi 007 belum dijalankan, jangan blokir tab master lainnya
@@ -1445,14 +1516,17 @@ export async function fetchAdminCutiPengalihan(): Promise<CutiPengalihanRow[]> {
     unwrapError(error, 'Gagal memuat daftar pengalihan cuti guru.');
   }
 
-  return (data || []).map((r) => {
+  return ((data || []) as Array<Record<string, unknown>>).map((r) => {
     const gc = r.guru_cuti as { kode?: string; nama?: string } | null;
     const pg = r.pengganti_guru as { kode?: string; nama?: string } | null;
+    const kl = r.kelas as { nama?: string } | null;
     return {
       id: r.id as number,
       guru_cuti_id: r.guru_cuti_id as number,
       guru_cuti_kode: gc?.kode || '',
       guru_cuti_nama: gc?.nama || '',
+      kelas_id: (r.kelas_id as number | null | undefined) ?? null,
+      kelas_nama: kl?.nama || '',
       pengganti_guru_id: r.pengganti_guru_id as number,
       pengganti_guru_kode: pg?.kode || '',
       pengganti_guru_nama: pg?.nama || '',
@@ -1467,6 +1541,7 @@ export async function createAdminCutiPengalihan(
   user: AuthUser,
   input: {
     guru_cuti_id: number;
+    kelas_id?: number | null;
     pengganti_guru_id: number;
     tanggal_mulai: string;
     tanggal_selesai: string;
@@ -1479,15 +1554,28 @@ export async function createAdminCutiPengalihan(
   if (input.tanggal_selesai < input.tanggal_mulai) {
     throw new Error('Tanggal selesai tidak boleh lebih awal dari tanggal mulai.');
   }
-  const payload = {
+  const normalizedKelasId = input.kelas_id && input.kelas_id > 0 ? input.kelas_id : null;
+  const payload: Record<string, unknown> = {
     guru_cuti_id: input.guru_cuti_id,
+    kelas_id: normalizedKelasId,
     pengganti_guru_id: input.pengganti_guru_id,
     tanggal_mulai: input.tanggal_mulai,
     tanggal_selesai: input.tanggal_selesai,
     keterangan: input.keterangan.trim(),
     dibuat_oleh: user.id,
   };
-  const { error } = await supabase.from('kbm_cuti_pengalihan').insert(payload);
+  let { error } = await supabase.from('kbm_cuti_pengalihan').insert(payload);
+  if (error && (error.message || '').toLowerCase().includes('kelas_id')) {
+    if (normalizedKelasId !== null) {
+      throw new Error(
+        'Jalankan migrasi supabase/migrations/011_kbm_cuti_kelas_override.sql terlebih dahulu untuk mengatur pengganti khusus per kelas.'
+      );
+    }
+    const fallbackPayload = { ...payload };
+    delete fallbackPayload.kelas_id;
+    const retry = await supabase.from('kbm_cuti_pengalihan').insert(fallbackPayload);
+    error = retry.error;
+  }
   if (error) {
     unwrapError(
       error,
@@ -1498,7 +1586,7 @@ export async function createAdminCutiPengalihan(
     user,
     'simpan',
     'kbm_cuti_pengalihan',
-    `${input.guru_cuti_id}|${input.tanggal_mulai}..${input.tanggal_selesai}`,
+    `${input.guru_cuti_id}|${normalizedKelasId ?? 'ALL'}|${input.tanggal_mulai}..${input.tanggal_selesai}`,
     null,
     payload
   );
@@ -1509,6 +1597,7 @@ export async function updateAdminCutiPengalihan(
   id: number,
   input: {
     guru_cuti_id: number;
+    kelas_id?: number | null;
     pengganti_guru_id: number;
     tanggal_mulai: string;
     tanggal_selesai: string;
@@ -1521,14 +1610,27 @@ export async function updateAdminCutiPengalihan(
   if (input.tanggal_selesai < input.tanggal_mulai) {
     throw new Error('Tanggal selesai tidak boleh lebih awal dari tanggal mulai.');
   }
-  const payload = {
+  const normalizedKelasId = input.kelas_id && input.kelas_id > 0 ? input.kelas_id : null;
+  const payload: Record<string, unknown> = {
     guru_cuti_id: input.guru_cuti_id,
+    kelas_id: normalizedKelasId,
     pengganti_guru_id: input.pengganti_guru_id,
     tanggal_mulai: input.tanggal_mulai,
     tanggal_selesai: input.tanggal_selesai,
     keterangan: input.keterangan.trim(),
   };
-  const { error } = await supabase.from('kbm_cuti_pengalihan').update(payload).eq('id', id);
+  let { error } = await supabase.from('kbm_cuti_pengalihan').update(payload).eq('id', id);
+  if (error && (error.message || '').toLowerCase().includes('kelas_id')) {
+    if (normalizedKelasId !== null) {
+      throw new Error(
+        'Jalankan migrasi supabase/migrations/011_kbm_cuti_kelas_override.sql terlebih dahulu untuk mengatur pengganti khusus per kelas.'
+      );
+    }
+    const fallbackPayload = { ...payload };
+    delete fallbackPayload.kelas_id;
+    const retry = await supabase.from('kbm_cuti_pengalihan').update(fallbackPayload).eq('id', id);
+    error = retry.error;
+  }
   if (error) unwrapError(error, 'Gagal memperbarui pengalihan cuti.');
   await writeAdminLog(user, 'ubah', 'kbm_cuti_pengalihan', String(id), null, payload);
 }
@@ -1944,8 +2046,12 @@ export async function saveReminderSettings(
   });
 }
 
-export async function uploadDailyScheduleImage(hari: number, blob: Blob): Promise<string> {
-  const filePath = `hari-${hari}.jpg`;
+export async function uploadDailyScheduleImage(
+  hari: number,
+  blob: Blob,
+  musimanId?: number
+): Promise<string> {
+  const filePath = musimanId ? getJamMusimanStoragePath(musimanId, hari) : `hari-${hari}.jpg`;
   const { error } = await supabase.storage
     .from(JADWAL_HARIAN_BUCKET)
     .upload(filePath, blob, {
@@ -2052,4 +2158,355 @@ export async function testSendJadwalReminder(targetDate?: string): Promise<strin
   }
   return 'Reminder berhasil dikirim.';
 }
+
+// ========================
+// JAM PELAJARAN DEFAULT (DB) & JAM MUSIMAN
+// ========================
+function normalizeJamListDb(raw: unknown): JamPelajaranRow[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return DEFAULT_JAM_LIST.map((r) => ({ ...r }));
+  }
+  const normalized = raw
+    .map((item, idx) => {
+      const obj = (item || {}) as Partial<JamPelajaranRow>;
+      return {
+        jam: String(obj.jam ?? idx + 1).trim() || String(idx + 1),
+        seninSabtu: typeof obj.seninSabtu === 'string' ? obj.seninSabtu : '',
+        ahad: typeof obj.ahad === 'string' ? obj.ahad : '',
+      };
+    })
+    .filter((r) => r.jam.length > 0);
+  return normalized.length > 0 ? normalized : DEFAULT_JAM_LIST.map((r) => ({ ...r }));
+}
+
+export async function fetchJadwalSettings(): Promise<JadwalSettingsDb> {
+  const local = loadJadwalPrintMeta();
+  const { data, error } = await supabase
+    .from('kbm_jadwal_settings')
+    .select('judul, catatan, jam_list, updated_at')
+    .eq('id', 1)
+    .maybeSingle();
+
+  if (error) {
+    const msg = (error.message || '').toLowerCase();
+    if (msg.includes('kbm_jadwal_settings') || msg.includes('does not exist') || msg.includes('schema cache')) {
+      return {
+        judul: local.judul,
+        catatan: local.catatan,
+        jamList: local.jamList,
+        tableAvailable: false,
+      };
+    }
+    return {
+      judul: local.judul,
+      catatan: local.catatan,
+      jamList: local.jamList,
+      tableAvailable: false,
+    };
+  }
+
+  if (!data) {
+    return {
+      judul: local.judul,
+      catatan: local.catatan,
+      jamList: local.jamList,
+      tableAvailable: true,
+    };
+  }
+
+  const row = data as {
+    judul?: string;
+    catatan?: string;
+    jam_list?: unknown;
+    updated_at?: string;
+  };
+  const resolved: JadwalSettingsDb = {
+    judul: typeof row.judul === 'string' && row.judul.trim() ? row.judul : 'JADWAL PELAJARAN',
+    catatan: typeof row.catatan === 'string' ? row.catatan : '',
+    jamList: normalizeJamListDb(row.jam_list),
+    updated_at: row.updated_at,
+    tableAvailable: true,
+  };
+  // Sinkronkan salinan lokal agar fallback offline/render tetap akurat
+  saveJadwalPrintMeta({
+    judul: resolved.judul,
+    catatan: resolved.catatan,
+    jamList: resolved.jamList,
+  });
+  return resolved;
+}
+
+export async function saveJadwalSettings(
+  user: AuthUser,
+  payload: { judul: string; catatan: string; jamList: JamPelajaranRow[] }
+): Promise<{ savedToDb: boolean }> {
+  const cleanJamList = normalizeJamListDb(payload.jamList);
+  const cleanJudul = payload.judul.trim() || 'JADWAL PELAJARAN';
+  const cleanCatatan = payload.catatan;
+
+  saveJadwalPrintMeta({
+    judul: cleanJudul,
+    catatan: cleanCatatan,
+    jamList: cleanJamList,
+  });
+
+  const { error } = await supabase.from('kbm_jadwal_settings').upsert(
+    {
+      id: 1,
+      judul: cleanJudul,
+      catatan: cleanCatatan,
+      jam_list: cleanJamList,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'id' }
+  );
+
+  if (error) {
+    const msg = (error.message || '').toLowerCase();
+    if (msg.includes('kbm_jadwal_settings') || msg.includes('does not exist') || msg.includes('schema cache')) {
+      throw new Error(
+        'Tabel kbm_jadwal_settings belum tersedia. Jalankan migrasi supabase/migrations/013_kbm_jam_musiman.sql di Supabase SQL Editor agar Jam KBM tersimpan ke database.'
+      );
+    }
+    unwrapError(error, 'Gagal menyimpan pengaturan Jam Pelajaran ke database.');
+  }
+
+  await writeAdminLog(user, 'ubah', 'kbm_jadwal_settings', '1', null, {
+    judul: cleanJudul,
+    jam_count: cleanJamList.length,
+    jam_1: cleanJamList[0] || null,
+  });
+
+  return { savedToDb: true };
+}
+
+export async function fetchJamMusiman(): Promise<{
+  tableAvailable: boolean;
+  rows: JamMusimanRow[];
+}> {
+  const { data, error } = await supabase
+    .from('kbm_jam_musiman')
+    .select('id, nama, tanggal_mulai, tanggal_selesai, jam_list, keterangan, aktif, created_at, updated_at')
+    .order('tanggal_mulai', { ascending: false });
+
+  if (error) {
+    const msg = (error.message || '').toLowerCase();
+    if (msg.includes('kbm_jam_musiman') || msg.includes('does not exist') || msg.includes('schema cache')) {
+      return { tableAvailable: false, rows: [] };
+    }
+    unwrapError(error, 'Gagal memuat daftar jam musiman.');
+  }
+
+  const rows = ((data || []) as Array<Record<string, unknown>>).map((r) => ({
+    id: Number(r.id),
+    nama: String(r.nama || ''),
+    tanggal_mulai: String(r.tanggal_mulai || ''),
+    tanggal_selesai: String(r.tanggal_selesai || ''),
+    jam_list: normalizeJamListDb(r.jam_list),
+    keterangan: String(r.keterangan || ''),
+    aktif: r.aktif !== false,
+    created_at: r.created_at ? String(r.created_at) : undefined,
+    updated_at: r.updated_at ? String(r.updated_at) : undefined,
+  }));
+
+  return { tableAvailable: true, rows };
+}
+
+export async function createJamMusiman(
+  user: AuthUser,
+  payload: {
+    nama: string;
+    tanggal_mulai: string;
+    tanggal_selesai: string;
+    jam_list: JamPelajaranRow[];
+    keterangan: string;
+    aktif: boolean;
+  }
+): Promise<JamMusimanRow> {
+  const nama = payload.nama.trim();
+  if (!nama) throw new Error('Nama jam musiman wajib diisi.');
+  if (!payload.tanggal_mulai || !payload.tanggal_selesai) {
+    throw new Error('Rentang tanggal mulai dan selesai wajib diisi.');
+  }
+  if (payload.tanggal_selesai < payload.tanggal_mulai) {
+    throw new Error('Tanggal selesai tidak boleh lebih awal dari tanggal mulai.');
+  }
+
+  const cleanJam = normalizeJamListDb(payload.jam_list);
+  const { data, error } = await supabase
+    .from('kbm_jam_musiman')
+    .insert({
+      nama,
+      tanggal_mulai: payload.tanggal_mulai,
+      tanggal_selesai: payload.tanggal_selesai,
+      jam_list: cleanJam,
+      keterangan: payload.keterangan.trim(),
+      aktif: payload.aktif,
+      updated_at: new Date().toISOString(),
+    })
+    .select('id, nama, tanggal_mulai, tanggal_selesai, jam_list, keterangan, aktif, created_at, updated_at')
+    .single();
+
+  if (error) {
+    const msg = (error.message || '').toLowerCase();
+    if (msg.includes('kbm_jam_musiman') || msg.includes('does not exist') || msg.includes('schema cache')) {
+      throw new Error(
+        'Tabel kbm_jam_musiman belum tersedia. Jalankan migrasi supabase/migrations/013_kbm_jam_musiman.sql di Supabase SQL Editor.'
+      );
+    }
+    unwrapError(error, 'Gagal menambahkan jam musiman.');
+  }
+
+  await writeAdminLog(user, 'simpan', 'kbm_jam_musiman', String(data.id), null, {
+    nama,
+    tanggal_mulai: payload.tanggal_mulai,
+    tanggal_selesai: payload.tanggal_selesai,
+    aktif: payload.aktif,
+  });
+
+  return {
+    id: Number(data.id),
+    nama: String(data.nama),
+    tanggal_mulai: String(data.tanggal_mulai),
+    tanggal_selesai: String(data.tanggal_selesai),
+    jam_list: normalizeJamListDb(data.jam_list),
+    keterangan: String(data.keterangan || ''),
+    aktif: data.aktif !== false,
+    created_at: data.created_at ? String(data.created_at) : undefined,
+    updated_at: data.updated_at ? String(data.updated_at) : undefined,
+  };
+}
+
+export async function updateJamMusiman(
+  user: AuthUser,
+  id: number,
+  payload: {
+    nama: string;
+    tanggal_mulai: string;
+    tanggal_selesai: string;
+    jam_list: JamPelajaranRow[];
+    keterangan: string;
+    aktif: boolean;
+  }
+): Promise<void> {
+  const nama = payload.nama.trim();
+  if (!nama) throw new Error('Nama jam musiman wajib diisi.');
+  if (!payload.tanggal_mulai || !payload.tanggal_selesai) {
+    throw new Error('Rentang tanggal mulai dan selesai wajib diisi.');
+  }
+  if (payload.tanggal_selesai < payload.tanggal_mulai) {
+    throw new Error('Tanggal selesai tidak boleh lebih awal dari tanggal mulai.');
+  }
+
+  const cleanJam = normalizeJamListDb(payload.jam_list);
+  const { error } = await supabase
+    .from('kbm_jam_musiman')
+    .update({
+      nama,
+      tanggal_mulai: payload.tanggal_mulai,
+      tanggal_selesai: payload.tanggal_selesai,
+      jam_list: cleanJam,
+      keterangan: payload.keterangan.trim(),
+      aktif: payload.aktif,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', id);
+
+  if (error) {
+    unwrapError(error, 'Gagal memperbarui jam musiman.');
+  }
+
+  await writeAdminLog(user, 'ubah', 'kbm_jam_musiman', String(id), null, {
+    nama,
+    tanggal_mulai: payload.tanggal_mulai,
+    tanggal_selesai: payload.tanggal_selesai,
+    aktif: payload.aktif,
+  });
+}
+
+export async function deleteJamMusiman(user: AuthUser, id: number): Promise<void> {
+  const { error } = await supabase.from('kbm_jam_musiman').delete().eq('id', id);
+  if (error) {
+    unwrapError(error, 'Gagal menghapus jam musiman.');
+  }
+  await writeAdminLog(user, 'hapus', 'kbm_jam_musiman', String(id), null, null);
+}
+
+// ========================
+// KALENDER ABSENSI HARIAN
+// ========================
+export async function fetchKalenderAbsensi(
+  startDate: string,
+  endDate: string
+): Promise<{ rpcAvailable: boolean; days: KalenderAbsensiDay[] }> {
+  const { data, error } = await supabase.rpc('kbm_get_kalender_absensi', {
+    p_start: startDate,
+    p_end: endDate,
+  });
+
+  if (!error && Array.isArray(data)) {
+    const days = (data as Array<Record<string, unknown>>).map((d) => ({
+      tanggal: String(d.tanggal || ''),
+      hari: Number(d.hari ?? 0),
+      is_holiday: Boolean(d.is_holiday),
+      holiday_reason: d.holiday_reason ? String(d.holiday_reason) : null,
+      total_jadwal: Number(d.total_jadwal ?? 0),
+      terisi: Number(d.terisi ?? 0),
+    }));
+    return { rpcAvailable: true, days };
+  }
+
+  // Fallback jika migrasi 014 belum dijalankan: bangun ringkasan dari kbm_libur + rawRows rekap
+  const [liburRes, rekapRes] = await Promise.all([
+    supabase
+      .from('kbm_libur')
+      .select('tanggal, tipe, keterangan')
+      .gte('tanggal', startDate)
+      .lte('tanggal', endDate),
+    fetchRekapRange(startDate, endDate).catch(() => ({ summaries: [], rawRows: [] })),
+  ]);
+
+  const liburByDate = new Map<string, { tipe: string; keterangan: string }>();
+  for (const l of (liburRes.data || []) as Array<{ tanggal: string; tipe: string; keterangan: string }>) {
+    liburByDate.set(l.tanggal, { tipe: l.tipe, keterangan: l.keterangan || '' });
+  }
+
+  const slotCountByDate = new Map<string, Set<string>>();
+  for (const r of rekapRes.rawRows || []) {
+    if ((r.kelas_jenis || '').toLowerCase() === 'piket') continue;
+    const key = r.tanggal;
+    const set = slotCountByDate.get(key) || new Set<string>();
+    set.add(`${r.kelas_nama}|${r.jam}`);
+    slotCountByDate.set(key, set);
+  }
+
+  const days: KalenderAbsensiDay[] = [];
+  const [sy, sm, sd] = startDate.split('-').map(Number);
+  const [ey, em, ed] = endDate.split('-').map(Number);
+  const startDt = new Date(Date.UTC(sy, sm - 1, sd));
+  const endDt = new Date(Date.UTC(ey, em - 1, ed));
+  for (let dt = new Date(startDt); dt <= endDt; dt.setUTCDate(dt.getUTCDate() + 1)) {
+    const tgl = dt.toISOString().slice(0, 10);
+    const hari = dt.getUTCDay();
+    const lib = liburByDate.get(tgl);
+    const isHoliday = lib?.tipe === 'libur' || (hari === 5 && lib?.tipe !== 'buka_khusus');
+    const terisi = slotCountByDate.get(tgl)?.size || 0;
+    days.push({
+      tanggal: tgl,
+      hari,
+      is_holiday: isHoliday,
+      holiday_reason:
+        lib?.tipe === 'libur'
+          ? lib.keterangan || 'Hari Libur'
+          : hari === 5 && lib?.tipe !== 'buka_khusus'
+            ? 'Libur Jumat'
+            : null,
+      total_jadwal: isHoliday ? 0 : terisi,
+      terisi,
+    });
+  }
+
+  return { rpcAvailable: false, days };
+}
+
 

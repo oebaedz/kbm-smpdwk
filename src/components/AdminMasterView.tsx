@@ -78,6 +78,7 @@ import {
   upsertAdminSlotP2atqBatch,
   type AdminUserRow,
 } from '../lib/kbmSupabaseService.ts';
+import { resolveGuruColors } from '../lib/jadwalMatrixUtils.ts';
 import { enumerateDateRange, formatShortDateIndo } from '../lib/rekapUtils.ts';
 import {
   parseAkunTsv,
@@ -334,7 +335,7 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
   const [guruInputMode, setGuruInputMode] = useState<'single' | 'tsv'>('single');
   const [guruTsvText, setGuruTsvText] = useState('');
   const [savingGuruTsv, setSavingGuruTsv] = useState(false);
-  const [newGuru, setNewGuru] = useState({ kode: '', nama: '', nomor_hp: '' });
+  const [newGuru, setNewGuru] = useState({ kode: '', nama: '', nomor_hp: '', warna: '' });
   const [guruHpDrafts, setGuruHpDrafts] = useState<Record<number, string>>({});
 
   const [guruSearch, setGuruSearch] = useState('');
@@ -438,6 +439,7 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
 
   const [newCuti, setNewCuti] = useState({
     guru_cuti_id: 0,
+    kelas_id: 0,
     pengganti_guru_id: 0,
     tanggal_mulai: todayDate,
     tanggal_selesai: todayDate,
@@ -705,6 +707,7 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
       (c) =>
         (c.guru_cuti_nama || '').toLowerCase().includes(q) ||
         (c.guru_cuti_kode || '').toLowerCase().includes(q) ||
+        (c.kelas_nama || '').toLowerCase().includes(q) ||
         (c.pengganti_guru_nama || '').toLowerCase().includes(q) ||
         (c.pengganti_guru_kode || '').toLowerCase().includes(q) ||
         c.tanggal_mulai.includes(q) ||
@@ -745,9 +748,23 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
     e.preventDefault();
     try {
       await createAdminGuru(user, newGuru);
-      setNewGuru({ kode: '', nama: '', nomor_hp: '' });
+      setNewGuru({ kode: '', nama: '', nomor_hp: '', warna: '' });
       await loadAll();
       notifyOk('Guru baru berhasil ditambahkan.');
+    } catch (err) {
+      notifyErr(err);
+    }
+  };
+
+  const handleUpdateGuruWarna = async (g: Guru, warna: string) => {
+    try {
+      await updateAdminGuru(user, g.id, { warna });
+      await loadAll();
+      notifyOk(
+        warna
+          ? `Warna global ${g.nama} diperbarui.`
+          : `Warna ${g.nama} dikembalikan ke otomatis.`
+      );
     } catch (err) {
       notifyErr(err);
     }
@@ -1208,16 +1225,21 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
     }
     setSavingCuti(true);
     try {
+      const payload = {
+        ...newCuti,
+        kelas_id: newCuti.kelas_id > 0 ? newCuti.kelas_id : null,
+      };
       if (editingCutiId !== null) {
-        await updateAdminCutiPengalihan(user, editingCutiId, newCuti);
+        await updateAdminCutiPengalihan(user, editingCutiId, payload);
         setEditingCutiId(null);
         notifyOk('Pengalihan jadwal cuti berhasil diperbarui.');
       } else {
-        await createAdminCutiPengalihan(user, newCuti);
+        await createAdminCutiPengalihan(user, payload);
         notifyOk('Pengalihan jadwal cuti berhasil ditambahkan.');
       }
       setNewCuti((prev) => ({
         ...prev,
+        kelas_id: 0,
         tanggal_mulai: todayDate,
         tanggal_selesai: todayDate,
         keterangan: '',
@@ -1234,6 +1256,7 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
     setEditingCutiId(c.id);
     setNewCuti({
       guru_cuti_id: c.guru_cuti_id,
+      kelas_id: c.kelas_id && c.kelas_id > 0 ? c.kelas_id : 0,
       pengganti_guru_id: c.pengganti_guru_id,
       tanggal_mulai: c.tanggal_mulai,
       tanggal_selesai: c.tanggal_selesai,
@@ -1548,7 +1571,7 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
                     className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm min-h-[40px] sm:min-h-[44px]"
                   />
                 </div>
-                <div className="sm:col-span-5">
+                <div className="sm:col-span-4">
                   <label className="block text-xs font-medium text-slate-600 mb-1">Nama Lengkap</label>
                   <input
                     type="text"
@@ -1559,9 +1582,9 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
                     className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm min-h-[40px] sm:min-h-[44px]"
                   />
                 </div>
-                <div className="sm:col-span-3">
+                <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-slate-600 mb-1">
-                    Nomor HP (Privat Admin)
+                    Nomor HP (Privat)
                   </label>
                   <input
                     type="text"
@@ -1570,6 +1593,31 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
                     onChange={(e) => setNewGuru({ ...newGuru, nomor_hp: e.target.value })}
                     className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm min-h-[40px] sm:min-h-[44px]"
                   />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Warna (Opsional)
+                  </label>
+                  <div className="flex items-center gap-1.5 min-h-[40px] sm:min-h-[44px]">
+                    <input
+                      type="color"
+                      aria-label="Pilih warna guru baru"
+                      value={newGuru.warna || '#bbf7d0'}
+                      onChange={(e) => setNewGuru({ ...newGuru, warna: e.target.value })}
+                      className="h-9 w-11 cursor-pointer rounded-lg border border-slate-300 bg-white p-0.5 shrink-0"
+                    />
+                    {newGuru.warna ? (
+                      <button
+                        type="button"
+                        onClick={() => setNewGuru({ ...newGuru, warna: '' })}
+                        className="text-[11px] font-medium text-slate-600 hover:text-rose-700 whitespace-nowrap"
+                      >
+                        Reset
+                      </button>
+                    ) : (
+                      <span className="text-[11px] text-slate-400">Auto</span>
+                    )}
+                  </div>
                 </div>
                 <div className="sm:col-span-2">
                   <button
@@ -1668,9 +1716,10 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
                 {gurus.length === 0 ? 'Belum ada data guru.' : 'Tidak ada guru yang cocok dengan pencarian.'}
               </div>
             ) : (
-              filteredGurus.map((g) => {
+              filteredGurus.map((g, gIdx) => {
                 const draftHp = guruHpDrafts[g.id] ?? (g.nomor_hp || '');
                 const isHpDirty = draftHp !== (g.nomor_hp || '');
+                const guruColor = resolveGuruColors(g, gIdx);
                 return (
                   <div
                     key={g.id}
@@ -1678,10 +1727,39 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono text-[11px] font-semibold text-slate-600 bg-slate-100 rounded-md px-1.5 py-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className="font-mono text-[11px] font-bold rounded-md px-1.5 py-0.5 border border-black/10"
+                            style={{ backgroundColor: guruColor.bg, color: guruColor.text }}
+                          >
                             {g.kode}
                           </span>
+                          <label
+                            title={
+                              guruColor.isCustom
+                                ? `Warna khusus (${guruColor.bg}) — klik untuk ubah`
+                                : 'Warna otomatis — klik untuk memilih warna tetap'
+                            }
+                            className="inline-flex items-center gap-1 cursor-pointer rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] text-slate-600"
+                          >
+                            <input
+                              type="color"
+                              value={guruColor.bg}
+                              onChange={(e) => handleUpdateGuruWarna(g, e.target.value)}
+                              className="h-3.5 w-4 cursor-pointer border-0 bg-transparent p-0"
+                            />
+                            <span>{guruColor.isCustom ? 'Ubah' : 'Auto'}</span>
+                          </label>
+                          {guruColor.isCustom && (
+                            <button
+                              type="button"
+                              onClick={() => handleUpdateGuruWarna(g, '')}
+                              className="text-[10px] text-slate-400 hover:text-rose-600"
+                              title="Kembalikan ke warna otomatis"
+                            >
+                              Reset
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => handleToggleGuruAktif(g)}
@@ -1739,6 +1817,7 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-[11px] sm:text-xs font-semibold text-slate-600">
                   <th className="py-2.5 px-3">Kode</th>
+                  <th className="py-2.5 px-3">Warna</th>
                   <th className="py-2.5 px-3">Nama Guru</th>
                   <th className="py-2.5 px-3">Nomor HP (Privat)</th>
                   <th className="py-2.5 px-3">Status</th>
@@ -1748,17 +1827,48 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
               <tbody className="divide-y divide-slate-100">
                 {filteredGurus.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="py-6 text-center text-xs text-slate-500">
+                    <td colSpan={6} className="py-6 text-center text-xs text-slate-500">
                       {gurus.length === 0 ? 'Belum ada data guru.' : 'Tidak ada guru yang cocok dengan pencarian.'}
                     </td>
                   </tr>
                 ) : (
-                  filteredGurus.map((g) => {
+                  filteredGurus.map((g, gIdx) => {
                     const draftHp = guruHpDrafts[g.id] ?? (g.nomor_hp || '');
                     const isHpDirty = draftHp !== (g.nomor_hp || '');
+                    const guruColor = resolveGuruColors(g, gIdx);
                     return (
                       <tr key={g.id}>
-                        <td className="py-2 px-3 font-mono text-xs text-slate-600">{g.kode}</td>
+                        <td className="py-2 px-3">
+                          <span
+                            className="inline-block font-mono text-xs font-bold rounded-md px-1.5 py-0.5 border border-black/10"
+                            style={{ backgroundColor: guruColor.bg, color: guruColor.text }}
+                          >
+                            {g.kode}
+                          </span>
+                        </td>
+                        <td className="py-2 px-3 whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <input
+                              type="color"
+                              aria-label={`Warna global ${g.nama}`}
+                              value={guruColor.bg}
+                              onChange={(e) => handleUpdateGuruWarna(g, e.target.value)}
+                              className="h-7 w-9 cursor-pointer rounded-md border border-slate-200 bg-white p-0.5"
+                            />
+                            {guruColor.isCustom ? (
+                              <button
+                                type="button"
+                                onClick={() => handleUpdateGuruWarna(g, '')}
+                                className="text-[11px] text-slate-400 hover:text-rose-600"
+                                title="Kembalikan ke warna otomatis"
+                              >
+                                Reset
+                              </button>
+                            ) : (
+                              <span className="text-[11px] text-slate-400">Auto</span>
+                            )}
+                          </div>
+                        </td>
                         <td className="py-2 px-3 font-medium text-slate-900">{g.nama}</td>
                         <td className="py-2 px-3">
                           <div className="flex items-center gap-1.5">
@@ -3544,6 +3654,7 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
                     setEditingCutiId(null);
                     setNewCuti((prev) => ({
                       ...prev,
+                      kelas_id: 0,
                       tanggal_mulai: todayDate,
                       tanggal_selesai: todayDate,
                       keterangan: '',
@@ -3640,7 +3751,32 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
                 />
               </div>
 
-              <div className="sm:col-span-9">
+              <div className="sm:col-span-4">
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Cakupan Kelas
+                </label>
+                <select
+                  value={newCuti.kelas_id}
+                  onChange={(e) =>
+                    setNewCuti({ ...newCuti, kelas_id: Number(e.target.value) })
+                  }
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm min-h-[40px] sm:min-h-[44px]"
+                >
+                  <option value={0}>Semua Kelas (Pengganti Default)</option>
+                  {kelasList
+                    .filter((k) => k.aktif && k.jenis !== 'piket')
+                    .map((k) => (
+                      <option key={k.id} value={k.id}>
+                        Khusus {k.nama} (Override)
+                      </option>
+                    ))}
+                </select>
+                <p className="mt-1 text-[10px] text-slate-500">
+                  Pilih kelas tertentu jika penggantinya berbeda dari pengganti default.
+                </p>
+              </div>
+
+              <div className="sm:col-span-5">
                 <label className="block text-xs font-medium text-slate-600 mb-1">
                   Keterangan (Opsional)
                 </label>
@@ -3713,6 +3849,15 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
                         <span className="text-xs font-semibold text-indigo-800">
                           {c.pengganti_guru_nama || c.pengganti_guru_kode}
                         </span>
+                        {c.kelas_id && c.kelas_nama ? (
+                          <span className="rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800">
+                            Khusus {c.kelas_nama}
+                          </span>
+                        ) : (
+                          <span className="rounded-md border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                            Semua Kelas
+                          </span>
+                        )}
                         {isActiveToday && (
                           <span className="rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800">
                             Aktif
@@ -3753,6 +3898,7 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-[11px] sm:text-xs font-semibold text-slate-600">
                   <th className="py-2.5 px-3">Guru Cuti</th>
+                  <th className="py-2.5 px-3">Cakupan Kelas</th>
                   <th className="py-2.5 px-3">Pengganti Tetap</th>
                   <th className="py-2.5 px-3">Rentang Tanggal</th>
                   <th className="py-2.5 px-3">Keterangan</th>
@@ -3762,7 +3908,7 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
               <tbody className="divide-y divide-slate-100">
                 {filteredCuti.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="py-6 text-center text-slate-500 text-xs">
+                    <td colSpan={6} className="py-6 text-center text-slate-500 text-xs">
                       {cutiList.length === 0
                         ? 'Belum ada data pengalihan guru cuti.'
                         : 'Tidak ada data cuti yang cocok dengan pencarian.'}
@@ -3784,6 +3930,17 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
                           <span className="font-medium text-slate-900">
                             {c.guru_cuti_nama}
                           </span>
+                        </td>
+                        <td className="py-2 px-3 whitespace-nowrap">
+                          {c.kelas_id && c.kelas_nama ? (
+                            <span className="inline-flex items-center rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-800">
+                              Khusus {c.kelas_nama}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                              Semua Kelas
+                            </span>
+                          )}
                         </td>
                         <td className="py-2 px-3">
                           <span className="font-mono text-xs text-indigo-400 mr-1.5">

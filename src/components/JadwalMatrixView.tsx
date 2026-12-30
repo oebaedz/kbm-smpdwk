@@ -5,8 +5,8 @@ import {
   CheckCircle2,
   FileText,
   ImageDown,
-  Plus,
   RefreshCw,
+  RotateCcw,
   Save,
   Settings2,
   Trash2,
@@ -23,7 +23,7 @@ import {
   exportJadwalMatrixPdf,
   exportJadwalPerKelasPdf,
   loadJadwalPrintMeta,
-  saveJadwalPrintMeta,
+  resolveEffectiveJamList,
   SCHOOL_DAYS,
   type JadwalPrintMeta,
   type MatrixCell,
@@ -31,6 +31,9 @@ import {
 import {
   deleteAdminJadwal,
   fetchAdminAllJadwal,
+  fetchJadwalSettings,
+  fetchJamMusiman,
+  saveJadwalSettings,
   upsertAdminJadwal,
   upsertAdminJadwalBatch,
 } from '../lib/kbmSupabaseService.ts';
@@ -39,11 +42,13 @@ import {
   type AuthUser,
   type Guru,
   type JadwalRow,
+  type JamMusimanRow,
   type Kelas,
   type PiketRow,
   type SchoolProfile,
   type SlotP2atqRow,
 } from '../types/kbm.ts';
+import { JamMusimanManager } from './JamMusimanManager.tsx';
 import { useToast } from './ToastProvider.tsx';
 
 interface JadwalMatrixViewProps {
@@ -77,6 +82,9 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
   const [exportingJpg, setExportingJpg] = useState(false);
   const [showMetaEditor, setShowMetaEditor] = useState(false);
   const [printMeta, setPrintMeta] = useState<JadwalPrintMeta>(() => loadJadwalPrintMeta());
+  const [jamTableAvailable, setJamTableAvailable] = useState(true);
+  const [musimanList, setMusimanList] = useState<JamMusimanRow[]>([]);
+  const [savingMeta, setSavingMeta] = useState(false);
 
   // Cell editing & swap state
   const [selectedCell, setSelectedCell] = useState<MatrixCell | null>(null);
@@ -103,7 +111,27 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
   const [editBerlaku, setEditBerlaku] = useState(todayDate);
   const [savingCell, setSavingCell] = useState(false);
 
+  // Mode Draft state (perubahan ditahan di memori sampai klik Simpan Semua)
+  const [draftMode, setDraftMode] = useState(false);
+  const [draftJadwal, setDraftJadwal] = useState<JadwalRow[] | null>(null);
+  const [draftChangedKeys, setDraftChangedKeys] = useState<string[]>([]);
+  const [draftDeleteIds, setDraftDeleteIds] = useState<number[]>([]);
+  const [draftBerlakuDate, setDraftBerlakuDate] = useState<string>(todayDate);
+  const [draftUndoStack, setDraftUndoStack] = useState<
+    Array<{
+      label: string;
+      rows: JadwalRow[];
+      changedKeys: string[];
+      deleteIds: number[];
+    }>
+  >([]);
+  const [savingDraft, setSavingDraft] = useState(false);
+  const draftIdSeqRef = useRef<number>(1_000_000_000);
+
   const jpgExportRef = useRef<HTMLDivElement | null>(null);
+
+  const draftChangedKeySet = useMemo(() => new Set(draftChangedKeys), [draftChangedKeys]);
+  const draftDirtyCount = draftChangedKeys.length + draftDeleteIds.length;
 
   const guruAktif = useMemo(
     () =>
@@ -113,13 +141,45 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
     [guruList]
   );
 
-  const loadAll = async () => {
+  const guruById = useMemo(() => {
+    const map = new Map<number, Guru>();
+    for (const g of guruList) map.set(g.id, g);
+    return map;
+  }, [guruList]);
+
+  const kelasById = useMemo(() => {
+    const map = new Map<number, Kelas>();
+    for (const k of kelasList) map.set(k.id, k);
+    return map;
+  }, [kelasList]);
+
+  const loadJamData = async () => {
+    try {
+      const [dbSettings, musimanRes] = await Promise.all([
+        fetchJadwalSettings(),
+        fetchJamMusiman(),
+      ]);
+      setPrintMeta({
+        judul: dbSettings.judul,
+        catatan: dbSettings.catatan,
+        jamList: dbSettings.jamList,
+      });
+      setJamTableAvailable(dbSettings.tableAvailable !== false && musimanRes.tableAvailable);
+      setMusimanList(musimanRes.rows);
+    } catch {
+      // Tetap gunakan fallback lokal bila gagal
+    }
+  };
+
+  const loadAll = async (): Promise<JadwalRow[]> => {
     setLoading(true);
     try {
-      const rows = await fetchAdminAllJadwal();
+      const [rows] = await Promise.all([fetchAdminAllJadwal(), loadJamData()]);
       setAllJadwal(rows);
+      return rows;
     } catch (err) {
       toastError(err instanceof Error ? err.message : 'Gagal memuat data matriks jadwal.');
+      return [];
     } finally {
       setLoading(false);
     }
@@ -130,28 +190,240 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const effectiveJadwalSource = draftMode && draftJadwal ? draftJadwal : allJadwal;
+  const effectiveAsOfDate =
+    draftMode && draftBerlakuDate && draftBerlakuDate > asOfDate ? draftBerlakuDate : asOfDate;
+
+  const effectiveJam = useMemo(
+    () => resolveEffectiveJamList(effectiveAsOfDate, printMeta.jamList, musimanList),
+    [effectiveAsOfDate, printMeta.jamList, musimanList]
+  );
+
+  const effectivePrintMeta = useMemo(
+    () => ({ ...printMeta, jamList: effectiveJam.jamList }),
+    [printMeta, effectiveJam.jamList]
+  );
+
   const matrix = useMemo(
     () =>
       buildEffectiveScheduleMatrix({
-        allJadwal,
+        allJadwal: effectiveJadwalSource,
         slotP2atq: slotP2atqList,
         kelasList,
         guruList,
         piketList,
-        asOfDate,
+        asOfDate: effectiveAsOfDate,
         maxJamOverride,
       }),
-    [allJadwal, slotP2atqList, kelasList, guruList, piketList, asOfDate, maxJamOverride]
+    [effectiveJadwalSource, slotP2atqList, kelasList, guruList, piketList, effectiveAsOfDate, maxJamOverride]
   );
 
   const uniqueMapelSuggestions = useMemo(() => {
     const s = new Set<string>();
-    for (const r of allJadwal) {
+    for (const r of effectiveJadwalSource) {
       const m = r.mapel.trim();
       if (m && m !== '-') s.add(m);
     }
     return Array.from(s).sort((a, b) => a.localeCompare(b, 'id'));
-  }, [allJadwal]);
+  }, [effectiveJadwalSource]);
+
+  const allocateDraftId = (rows: JadwalRow[]): number => {
+    let maxId = draftIdSeqRef.current;
+    for (const r of rows) {
+      if (r.id > maxId) maxId = r.id;
+    }
+    draftIdSeqRef.current = maxId + 1;
+    return draftIdSeqRef.current;
+  };
+
+  const applyDraftUpsert = (
+    rows: JadwalRow[],
+    entry: { kelas_id: number; hari: number; jam: number; mapel: string; guru_id: number; berlaku_mulai: string }
+  ): JadwalRow[] => {
+    const guru = guruById.get(entry.guru_id);
+    const kelas = kelasById.get(entry.kelas_id);
+    const idx = rows.findIndex(
+      (r) =>
+        r.kelas_id === entry.kelas_id &&
+        r.hari === entry.hari &&
+        r.jam === entry.jam &&
+        r.berlaku_mulai === entry.berlaku_mulai
+    );
+    if (idx >= 0) {
+      const next = [...rows];
+      next[idx] = {
+        ...next[idx],
+        mapel: entry.mapel,
+        guru_id: entry.guru_id,
+        guru_kode: guru?.kode || next[idx].guru_kode,
+        guru_nama: guru?.nama || next[idx].guru_nama,
+        kelas_nama: kelas?.nama || next[idx].kelas_nama,
+        kelas_jenis: kelas?.jenis || next[idx].kelas_jenis,
+      };
+      return next;
+    }
+    return [
+      ...rows,
+      {
+        id: allocateDraftId(rows),
+        kelas_id: entry.kelas_id,
+        kelas_nama: kelas?.nama,
+        kelas_jenis: kelas?.jenis,
+        hari: entry.hari,
+        jam: entry.jam,
+        mapel: entry.mapel,
+        guru_id: entry.guru_id,
+        guru_kode: guru?.kode,
+        guru_nama: guru?.nama,
+        berlaku_mulai: entry.berlaku_mulai,
+      },
+    ];
+  };
+
+  const toggleDraftMode = () => {
+    if (savingCell || savingDraft || undoing) return;
+    if (!draftMode) {
+      setDraftJadwal(allJadwal.map((r) => ({ ...r })));
+      setDraftChangedKeys([]);
+      setDraftDeleteIds([]);
+      setDraftUndoStack([]);
+      setDraftBerlakuDate(asOfDate);
+      setSwapSource(null);
+      setSelectedCell(null);
+      setDraftMode(true);
+      toastInfo('Mode Draft aktif. Semua perubahan disimpan sementara sampai Anda klik Simpan Semua.');
+      return;
+    }
+    if (draftDirtyCount > 0) {
+      toastInfo('Simpan Semua atau Buang Draft terlebih dahulu sebelum mematikan Mode Draft.');
+      return;
+    }
+    setSwapSource(null);
+    setSelectedCell(null);
+    setDraftMode(false);
+    setDraftJadwal(null);
+    setDraftUndoStack([]);
+  };
+
+  const handleDraftUndo = () => {
+    if (!draftMode || draftUndoStack.length === 0 || savingDraft) return;
+    const last = draftUndoStack[draftUndoStack.length - 1];
+    setDraftJadwal(last.rows);
+    setDraftChangedKeys(last.changedKeys);
+    setDraftDeleteIds(last.deleteIds);
+    setDraftUndoStack((prev) => prev.slice(0, -1));
+    setSwapSource(null);
+    toastSuccess(`Undo draft: ${last.label}`);
+  };
+
+  const handleDiscardDraft = () => {
+    if (!draftMode || savingDraft) return;
+    setDraftJadwal(allJadwal.map((r) => ({ ...r })));
+    setDraftChangedKeys([]);
+    setDraftDeleteIds([]);
+    setDraftUndoStack([]);
+    setSwapSource(null);
+    setSelectedCell(null);
+    toastInfo('Semua perubahan draft dibuang.');
+  };
+
+  const handleCommitDraft = async () => {
+    if (!draftMode || !draftJadwal || savingDraft) return;
+    if (draftChangedKeys.length === 0 && draftDeleteIds.length === 0) {
+      toastInfo('Belum ada perubahan pada draft.');
+      return;
+    }
+    setSavingDraft(true);
+    try {
+      const baseDate = draftBerlakuDate || asOfDate;
+      const upsertBatch: Array<{
+        kelas_id: number;
+        hari: number;
+        jam: number;
+        mapel: string;
+        guru_id: number;
+        berlaku_mulai: string;
+      }> = [];
+      const overwrittenOrigKeys = new Set<string>();
+
+      for (const slotKey of draftChangedKeys) {
+        const [hariStr, jamStr, kelasIdStr] = slotKey.split('|');
+        const hari = Number(hariStr);
+        const jam = Number(jamStr);
+        const kelasId = Number(kelasIdStr);
+
+        // Pilih baris efektif terbaru pada draftJadwal untuk slot ini
+        const candidates = draftJadwal.filter(
+          (r) => r.kelas_id === kelasId && r.hari === hari && r.jam === jam
+        );
+        if (candidates.length === 0) continue;
+
+        let best = candidates[0];
+        for (const r of candidates) {
+          if (r.berlaku_mulai > best.berlaku_mulai) {
+            best = r;
+          } else if (r.berlaku_mulai === best.berlaku_mulai && r.id > best.id) {
+            best = r;
+          }
+        }
+
+        // Pastikan tanggal simpan tidak kalah oleh versi lebih baru di database
+        let targetDate = baseDate;
+        const maxDbDate = allJadwal
+          .filter((r) => r.kelas_id === kelasId && r.hari === hari && r.jam === jam)
+          .reduce((mx, r) => (r.berlaku_mulai > mx ? r.berlaku_mulai : mx), '');
+        if (maxDbDate && targetDate < maxDbDate) {
+          targetDate = maxDbDate;
+        }
+
+        upsertBatch.push({
+          kelas_id: kelasId,
+          hari,
+          jam,
+          mapel: best.mapel,
+          guru_id: best.guru_id,
+          berlaku_mulai: targetDate,
+        });
+        overwrittenOrigKeys.add(`${kelasId}|${hari}|${jam}|${targetDate}`);
+      }
+
+      if (upsertBatch.length > 0) {
+        await upsertAdminJadwalBatch(user, upsertBatch);
+      }
+
+      const idsToDelete = Array.from(new Set(draftDeleteIds)).filter((id) => {
+        if (id >= 1_000_000_000) return false;
+        const orig = allJadwal.find((r) => r.id === id);
+        if (!orig) return false;
+        return !overwrittenOrigKeys.has(
+          `${orig.kelas_id}|${orig.hari}|${orig.jam}|${orig.berlaku_mulai}`
+        );
+      });
+
+      for (const id of idsToDelete) {
+        await deleteAdminJadwal(user, id);
+      }
+
+      const freshRows = await loadAll();
+      setDraftJadwal(freshRows.map((r) => ({ ...r })));
+      setDraftChangedKeys([]);
+      setDraftDeleteIds([]);
+      setDraftUndoStack([]);
+      setSwapSource(null);
+      setSelectedCell(null);
+      if (baseDate > asOfDate) {
+        setAsOfDate(baseDate);
+      }
+      onScheduleChanged?.();
+      toastSuccess(
+        `Draft disimpan (${upsertBatch.length} slot diperbarui${idsToDelete.length > 0 ? `, ${idsToDelete.length} slot dikosongkan` : ''}) · berlaku mulai ${formatTanggalTanpaHariIndo(baseDate)}.`
+      );
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : 'Gagal menyimpan semua perubahan draft.');
+    } finally {
+      setSavingDraft(false);
+    }
+  };
 
   const openCellEditor = async (cell: MatrixCell) => {
     // Jika sedang mode swap
@@ -170,6 +442,75 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
       }
       if (swapSource.kind !== 'jadwal' && cell.kind !== 'jadwal') {
         setSwapSource(null);
+        return;
+      }
+
+      // Cabang Mode Draft: tukar di memori lokal saja (tanpa kirim ke server)
+      if (draftMode && draftJadwal) {
+        let targetDate = draftBerlakuDate || swapDate || asOfDate;
+        const maxSrcDst = [swapSource.berlaku_mulai || '', cell.berlaku_mulai || '']
+          .filter(Boolean)
+          .sort()
+          .pop();
+        if (maxSrcDst && targetDate < maxSrcDst) {
+          targetDate = maxSrcDst;
+        }
+
+        const prevRows = draftJadwal;
+        const prevChanged = draftChangedKeys;
+        const prevDeleted = draftDeleteIds;
+        let nextRows = [...draftJadwal];
+        const nextChangedSet = new Set(draftChangedKeys);
+        const nextDeleteSet = new Set(draftDeleteIds);
+
+        if (swapSource.kind === 'jadwal' && swapSource.guru_id) {
+          nextRows = applyDraftUpsert(nextRows, {
+            kelas_id: cell.kelas_id,
+            hari: cell.hari,
+            jam: cell.jam,
+            mapel: swapSource.mapel,
+            guru_id: swapSource.guru_id,
+            berlaku_mulai: targetDate,
+          });
+          nextChangedSet.add(`${cell.hari}|${cell.jam}|${cell.kelas_id}`);
+        }
+
+        if (cell.kind === 'jadwal' && cell.guru_id) {
+          nextRows = applyDraftUpsert(nextRows, {
+            kelas_id: swapSource.kelas_id,
+            hari: swapSource.hari,
+            jam: swapSource.jam,
+            mapel: cell.mapel,
+            guru_id: cell.guru_id,
+            berlaku_mulai: targetDate,
+          });
+          nextChangedSet.add(`${swapSource.hari}|${swapSource.jam}|${swapSource.kelas_id}`);
+        } else {
+          // Memindahkan sel terisi ke sel kosong -> hapus baris asal di draft
+          const srcOrig = nextRows.find((r) => r.id === swapSource.jadwal_id);
+          if (srcOrig) {
+            nextRows = nextRows.filter((r) => r.id !== srcOrig.id);
+            if (allJadwal.some((dbRow) => dbRow.id === srcOrig.id)) {
+              nextDeleteSet.add(srcOrig.id);
+            }
+          }
+          nextChangedSet.delete(`${swapSource.hari}|${swapSource.jam}|${swapSource.kelas_id}`);
+        }
+
+        const label = `${swapSource.kelas_nama} (${HARI_NAMES[swapSource.hari]} jam ${swapSource.jam}) ↔ ${cell.kelas_nama} (${HARI_NAMES[cell.hari]} jam ${cell.jam})`;
+        setDraftUndoStack((prev) => [
+          ...prev.slice(-29),
+          { label, rows: prevRows, changedKeys: prevChanged, deleteIds: prevDeleted },
+        ]);
+        setDraftJadwal(nextRows);
+        setDraftChangedKeys(Array.from(nextChangedSet));
+        setDraftDeleteIds(Array.from(nextDeleteSet));
+        if (targetDate > draftBerlakuDate) {
+          setDraftBerlakuDate(targetDate);
+        }
+        setSwapSource(null);
+        setSelectedCell(null);
+        toastInfo(`Ditukar di draft: ${label}. Klik Simpan Semua untuk menerapkan.`);
         return;
       }
 
@@ -369,6 +710,38 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
       toastError('Guru dan Mapel wajib diisi.');
       return;
     }
+    if (draftMode && draftJadwal) {
+      let targetDate = editBerlaku || draftBerlakuDate || asOfDate;
+      if (selectedCell.berlaku_mulai && targetDate < selectedCell.berlaku_mulai) {
+        targetDate = selectedCell.berlaku_mulai;
+      }
+      const prevRows = draftJadwal;
+      const prevChanged = draftChangedKeys;
+      const prevDeleted = draftDeleteIds;
+      const nextRows = applyDraftUpsert(draftJadwal, {
+        kelas_id: selectedCell.kelas_id,
+        hari: selectedCell.hari,
+        jam: selectedCell.jam,
+        mapel: editMapel.trim(),
+        guru_id: editGuruId,
+        berlaku_mulai: targetDate,
+      });
+      const slotKey = `${selectedCell.hari}|${selectedCell.jam}|${selectedCell.kelas_id}`;
+      const label = `Edit ${selectedCell.kelas_nama} (${HARI_NAMES[selectedCell.hari]} jam ${selectedCell.jam})`;
+      setDraftUndoStack((prev) => [
+        ...prev.slice(-29),
+        { label, rows: prevRows, changedKeys: prevChanged, deleteIds: prevDeleted },
+      ]);
+      setDraftJadwal(nextRows);
+      setDraftChangedKeys((prev) => (prev.includes(slotKey) ? prev : [...prev, slotKey]));
+      if (targetDate > draftBerlakuDate) {
+        setDraftBerlakuDate(targetDate);
+      }
+      setSelectedCell(null);
+      toastInfo(`Disimpan ke draft: ${selectedCell.kelas_nama} (${HARI_NAMES[selectedCell.hari]} jam ${selectedCell.jam}).`);
+      return;
+    }
+
     setSavingCell(true);
     try {
       await upsertAdminJadwal(user, {
@@ -394,6 +767,23 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
 
   const handleDeleteCell = async () => {
     if (!selectedCell?.jadwal_id) return;
+    if (draftMode && draftJadwal) {
+      const targetId = selectedCell.jadwal_id;
+      const slotKey = `${selectedCell.hari}|${selectedCell.jam}|${selectedCell.kelas_id}`;
+      const label = `Hapus ${selectedCell.kelas_nama} (${HARI_NAMES[selectedCell.hari]} jam ${selectedCell.jam})`;
+      setDraftUndoStack((prev) => [
+        ...prev.slice(-29),
+        { label, rows: draftJadwal, changedKeys: draftChangedKeys, deleteIds: draftDeleteIds },
+      ]);
+      setDraftJadwal(draftJadwal.filter((r) => r.id !== targetId));
+      setDraftChangedKeys((prev) => prev.filter((k) => k !== slotKey));
+      if (allJadwal.some((dbRow) => dbRow.id === targetId)) {
+        setDraftDeleteIds((prev) => (prev.includes(targetId) ? prev : [...prev, targetId]));
+      }
+      setSelectedCell(null);
+      toastInfo(`Slot dihapus di draft: ${selectedCell.kelas_nama} (${HARI_NAMES[selectedCell.hari]} jam ${selectedCell.jam}).`);
+      return;
+    }
     setSavingCell(true);
     try {
       await deleteAdminJadwal(user, selectedCell.jadwal_id);
@@ -415,7 +805,7 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
       await exportJadwalMatrixPdf({
         matrix,
         schoolProfile,
-        meta: printMeta,
+        meta: effectivePrintMeta,
         printDate: todayDate,
       });
       toastSuccess('PDF matriks jadwal 1 halaman berhasil diunduh.');
@@ -433,7 +823,7 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
       await exportJadwalPerKelasPdf({
         matrix,
         schoolProfile,
-        meta: printMeta,
+        meta: effectivePrintMeta,
         printDate: todayDate,
       });
       toastSuccess(`PDF jadwal per kelas (${matrix.regulerClasses.length} halaman) berhasil diunduh.`);
@@ -458,10 +848,17 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
     }
   };
 
-  const handleSaveMeta = () => {
-    saveJadwalPrintMeta(printMeta);
-    setShowMetaEditor(false);
-    toastSuccess('Pengaturan cetak matriks jadwal disimpan.');
+  const handleSaveMeta = async () => {
+    setSavingMeta(true);
+    try {
+      await saveJadwalSettings(user, printMeta);
+      setJamTableAvailable(true);
+      toastSuccess('Judul, catatan & Jam Normal disimpan ke database.');
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : 'Gagal menyimpan pengaturan cetak ke database.');
+    } finally {
+      setSavingMeta(false);
+    }
   };
 
   const renderMatrixLegendContent = (compact = false) => (
@@ -556,6 +953,7 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
       <div className="border border-slate-300 rounded-lg overflow-hidden bg-white">
         <div className="bg-teal-700 text-white font-bold px-2.5 py-1.5 text-center text-[11px] uppercase tracking-wide">
           Jam Pelajaran
+          {effectiveJam.activeMusiman ? ` · ${effectiveJam.activeMusiman.nama}` : ''}
         </div>
         <table className="w-full border-collapse text-center">
           <thead>
@@ -566,7 +964,7 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
             </tr>
           </thead>
           <tbody>
-            {printMeta.jamList.slice(0, matrix.maxJam).map((jr) => (
+            {effectivePrintMeta.jamList.slice(0, matrix.maxJam).map((jr) => (
               <tr key={jr.jam} className="border-t border-slate-200 font-mono text-[10px] tabular-nums">
                 <td className="py-0.5 px-1 font-bold border-r border-slate-200 bg-slate-50">
                   {jr.jam}
@@ -633,7 +1031,32 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
             <Settings2 className="w-3.5 h-3.5" />
             Info Cetak &amp; Jam
           </button>
-          {undoStack.length > 0 && (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={draftMode}
+            onClick={toggleDraftMode}
+            disabled={loading || savingCell || savingDraft || undoing}
+            className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors min-h-[38px] ${
+              draftMode
+                ? 'border-amber-400 bg-amber-50 text-amber-950 hover:bg-amber-100'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <span
+              className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                draftMode ? 'bg-amber-500' : 'bg-slate-300'
+              }`}
+            >
+              <span
+                className={`inline-block h-3 w-3 transform rounded-full bg-white shadow transition-transform ${
+                  draftMode ? 'translate-x-3.5' : 'translate-x-0.5'
+                }`}
+              />
+            </span>
+            <span>Mode Draft</span>
+          </button>
+          {!draftMode && undoStack.length > 0 && (
             <button
               type="button"
               onClick={handleUndoSwap}
@@ -720,70 +1143,92 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
             </div>
           </div>
 
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold text-slate-700">Daftar Jam Pelajaran</span>
-              <button
-                type="button"
-                onClick={() =>
-                  setPrintMeta({
-                    ...printMeta,
-                    jamList: [
-                      ...printMeta.jamList,
-                      {
-                        jam: String(printMeta.jamList.length + 1),
-                        seninSabtu: '',
-                        ahad: '',
-                      },
-                    ],
-                  })
-                }
-                className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-800 hover:underline"
-              >
-                <Plus className="w-3.5 h-3.5" /> Tambah Jam
-              </button>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-              {printMeta.jamList.map((jr, idx) => (
-                <div
-                  key={idx}
-                  className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-1.5 text-[11px]"
-                >
-                  <span className="w-6 text-center font-bold text-slate-700">{jr.jam}</span>
-                  <input
-                    type="text"
-                    value={jr.seninSabtu}
-                    onChange={(e) => {
-                      const next = [...printMeta.jamList];
-                      next[idx] = { ...next[idx], seninSabtu: e.target.value };
-                      setPrintMeta({ ...printMeta, jamList: next });
-                    }}
-                    placeholder="Sen-Sab"
-                    className="w-full min-w-0 rounded border border-slate-200 px-1.5 py-0.5 font-mono text-[10px]"
-                  />
-                  <input
-                    type="text"
-                    value={jr.ahad}
-                    onChange={(e) => {
-                      const next = [...printMeta.jamList];
-                      next[idx] = { ...next[idx], ahad: e.target.value };
-                      setPrintMeta({ ...printMeta, jamList: next });
-                    }}
-                    placeholder="Ahad"
-                    className="w-full min-w-0 rounded border border-slate-200 px-1.5 py-0.5 font-mono text-[10px]"
-                  />
-                </div>
-              ))}
-            </div>
-          </div>
-
           <div className="flex justify-end">
             <button
               type="button"
+              disabled={savingMeta}
               onClick={handleSaveMeta}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
             >
-              <Save className="w-3.5 h-3.5" /> Simpan Info Cetak
+              <Save className="w-3.5 h-3.5" />
+              {savingMeta ? 'Menyimpan...' : 'Simpan Judul & Catatan ke DB'}
+            </button>
+          </div>
+
+          <JamMusimanManager
+            user={user}
+            todayDate={todayDate}
+            judul={printMeta.judul}
+            catatan={printMeta.catatan}
+            defaultJamList={printMeta.jamList}
+            musimanList={musimanList}
+            tableAvailable={jamTableAvailable}
+            onDefaultChanged={(nextJamList) => setPrintMeta({ ...printMeta, jamList: nextJamList })}
+            onMusimanChanged={loadJamData}
+            compact
+          />
+        </div>
+      )}
+
+      {/* Bar Kontrol Mode Draft */}
+      {draftMode && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50/90 px-3.5 py-2.5 text-xs text-amber-950">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center rounded-md bg-amber-500/20 px-2 py-0.5 text-[11px] font-bold text-amber-950">
+              MODE DRAFT
+            </span>
+            <span>
+              {draftDirtyCount > 0 ? (
+                <>
+                  <strong>{draftDirtyCount}</strong> perubahan belum disimpan ke database (ditandai bingkai kuning).
+                </>
+              ) : (
+                'Edit, hapus, atau tukar beberapa sel sekaligus lalu klik Simpan Semua.'
+              )}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-950">
+              <span>Berlaku mulai:</span>
+              <input
+                type="date"
+                value={draftBerlakuDate}
+                onChange={(e) => setDraftBerlakuDate(e.target.value || asOfDate)}
+                disabled={savingDraft}
+                className="rounded-lg border border-amber-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-800 tabular-nums"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={handleDraftUndo}
+              disabled={draftUndoStack.length === 0 || savingDraft}
+              title={
+                draftUndoStack.length > 0
+                  ? `Batalkan: ${draftUndoStack[draftUndoStack.length - 1].label}`
+                  : 'Belum ada perubahan draft'
+              }
+              className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-40"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+              Undo{draftUndoStack.length > 0 ? ` (${draftUndoStack.length})` : ''}
+            </button>
+            <button
+              type="button"
+              onClick={handleDiscardDraft}
+              disabled={draftDirtyCount === 0 || savingDraft}
+              className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-40"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Buang Draft
+            </button>
+            <button
+              type="button"
+              onClick={handleCommitDraft}
+              disabled={draftDirtyCount === 0 || savingDraft}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-teal-800 disabled:opacity-40"
+            >
+              <Save className="w-3.5 h-3.5" />
+              {savingDraft ? 'Menyimpan...' : `Simpan Semua${draftDirtyCount > 0 ? ` (${draftDirtyCount})` : ''}`}
             </button>
           </div>
         </div>
@@ -803,15 +1248,17 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-indigo-900">
-              <span>Berlaku mulai:</span>
-              <input
-                type="date"
-                value={swapDate}
-                onChange={(e) => setSwapDate(e.target.value || asOfDate)}
-                className="rounded-lg border border-indigo-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-800 tabular-nums"
-              />
-            </label>
+            {!draftMode && (
+              <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-indigo-900">
+                <span>Berlaku mulai:</span>
+                <input
+                  type="date"
+                  value={swapDate}
+                  onChange={(e) => setSwapDate(e.target.value || asOfDate)}
+                  className="rounded-lg border border-indigo-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-800 tabular-nums"
+                />
+              </label>
+            )}
             <button
               type="button"
               onClick={() => setSwapSource(null)}
@@ -928,15 +1375,17 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
                           {jam}
                         </td>
                         {matrix.regulerClasses.map((k) => {
-                          const cell = matrix.cells.get(`${hari}|${jam}|${k.id}`);
+                          const cellKey = `${hari}|${jam}|${k.id}`;
+                          const cell = matrix.cells.get(cellKey);
                           if (!cell) return null;
+                          const isDraftChanged = draftMode && draftChangedKeySet.has(cellKey);
                           const isSwapSrc =
                             swapSource?.kelas_id === k.id &&
                             swapSource?.hari === hari &&
                             swapSource?.jam === jam;
                           const tip =
                             cell.kind === 'jadwal'
-                              ? `${k.nama} · ${HARI_NAMES[hari]} Jam ${jam}\n${cell.mapel}\n${cell.guru_nama} (${cell.guru_kode})\nBerlaku: ${cell.berlaku_mulai}${cell.hasConflict ? `\n⚠ ${cell.conflictDetail}` : ''}`
+                              ? `${k.nama} · ${HARI_NAMES[hari]} Jam ${jam}\n${cell.mapel}\n${cell.guru_nama} (${cell.guru_kode})\nBerlaku: ${cell.berlaku_mulai}${isDraftChanged ? '\n• Diubah di draft (belum disimpan)' : ''}${cell.hasConflict ? `\n⚠ ${cell.conflictDetail}` : ''}`
                               : cell.kind === 'p2atq'
                                 ? `${k.nama} · P2ATQ\n${
                                     cell.p2atqTeachers && cell.p2atqTeachers.length > 0
@@ -954,8 +1403,14 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
                                   color: cell.hasConflict ? '#991b1b' : cell.textHex,
                                 }}
                                 className={`cursor-pointer text-center font-bold py-1 px-0.5 border border-slate-200 transition-opacity hover:opacity-80 ${
-                                  cell.hasConflict ? 'ring-2 ring-inset ring-rose-600' : ''
-                                } ${isSwapSrc ? 'ring-2 ring-inset ring-indigo-600' : ''}`}
+                                  cell.hasConflict
+                                    ? 'ring-2 ring-inset ring-rose-600'
+                                    : isSwapSrc
+                                      ? 'ring-2 ring-inset ring-indigo-600'
+                                      : isDraftChanged
+                                        ? 'ring-2 ring-inset ring-amber-500'
+                                        : ''
+                                }`}
                               >
                                 {cell.kg || '·'}
                               </td>
@@ -967,8 +1422,14 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
                                   color: cell.hasConflict ? '#991b1b' : cell.kpTextHex,
                                 }}
                                 className={`cursor-pointer text-center font-medium py-1 px-0.5 border-r border-slate-300 border-y border-y-slate-200 transition-opacity hover:opacity-80 ${
-                                  cell.hasConflict ? 'ring-2 ring-inset ring-rose-600' : ''
-                                } ${isSwapSrc ? 'ring-2 ring-inset ring-indigo-600' : ''}`}
+                                  cell.hasConflict
+                                    ? 'ring-2 ring-inset ring-rose-600'
+                                    : isSwapSrc
+                                      ? 'ring-2 ring-inset ring-indigo-600'
+                                      : isDraftChanged
+                                        ? 'ring-2 ring-inset ring-amber-500'
+                                        : ''
+                                }`}
                               >
                                 {cell.kp || ''}
                               </td>
@@ -1145,7 +1606,7 @@ export const JadwalMatrixView: React.FC<JadwalMatrixViewProps> = ({
                     className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
                   >
                     <Save className="w-3.5 h-3.5" />
-                    {savingCell ? 'Menyimpan...' : 'Simpan'}
+                    {savingCell ? 'Menyimpan...' : draftMode ? 'Simpan ke Draft' : 'Simpan'}
                   </button>
                 </div>
               </form>

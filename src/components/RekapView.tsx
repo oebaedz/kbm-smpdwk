@@ -3,6 +3,7 @@ import {
   Archive,
   ArrowLeft,
   ArrowUpDown,
+  CalendarDays,
   ChevronLeft,
   ChevronRight,
   FileSpreadsheet,
@@ -64,6 +65,7 @@ import {
   type ActiveQrApproval,
 } from './AjukanPengesahanModal.tsx';
 import { ArsipPengesahanPanel } from './ArsipPengesahanPanel.tsx';
+import { KalenderAbsensiPanel } from './KalenderAbsensiPanel.tsx';
 import { PersenColorSettingsModal } from './PersenColorSettingsModal.tsx';
 import { RekapCharts } from './RekapCharts.tsx';
 import { useToast } from './ToastProvider.tsx';
@@ -199,6 +201,7 @@ export const RekapView: React.FC<RekapViewProps> = ({
   const [colorModalOpen, setColorModalOpen] = useState(false);
   const [pengesahanOpen, setPengesahanOpen] = useState(false);
   const [showArsip, setShowArsip] = useState(false);
+  const [showKalender, setShowKalender] = useState(false);
   const [activeApproval, setActiveApproval] = useState<ActiveQrApproval | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [exportingJpg, setExportingJpg] = useState(false);
@@ -814,15 +817,16 @@ export const RekapView: React.FC<RekapViewProps> = ({
           </p>
         </div>
 
-        <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl self-start">
+        <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-xl self-start">
           <button
             type="button"
             onClick={() => {
               setShowArsip(false);
+              setShowKalender(false);
               setMode('all');
             }}
             className={`px-3 sm:px-4 py-1.5 sm:py-2 text-[11px] sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap min-h-[34px] sm:min-h-[38px] ${
-              !showArsip && mode === 'all'
+              !showArsip && !showKalender && mode === 'all'
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
@@ -833,20 +837,39 @@ export const RekapView: React.FC<RekapViewProps> = ({
             type="button"
             onClick={() => {
               setShowArsip(false);
+              setShowKalender(false);
               setMode('single');
             }}
             className={`px-3 sm:px-4 py-1.5 sm:py-2 text-[11px] sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap min-h-[34px] sm:min-h-[38px] ${
-              !showArsip && mode === 'single'
+              !showArsip && !showKalender && mode === 'single'
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
             Per Guru
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowArsip(false);
+              setShowKalender(true);
+            }}
+            className={`inline-flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 text-[11px] sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap min-h-[34px] sm:min-h-[38px] ${
+              showKalender
+                ? 'bg-white text-teal-800 shadow-xs font-semibold'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <CalendarDays className="w-3.5 h-3.5 shrink-0" />
+            Kalender Absen
+          </button>
           {user && (
             <button
               type="button"
-              onClick={() => setShowArsip(true)}
+              onClick={() => {
+                setShowKalender(false);
+                setShowArsip(true);
+              }}
               className={`inline-flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 text-[11px] sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap min-h-[34px] sm:min-h-[38px] ${
                 showArsip
                   ? 'bg-white text-teal-800 shadow-xs font-semibold'
@@ -860,6 +883,14 @@ export const RekapView: React.FC<RekapViewProps> = ({
         </div>
       </div>
 
+      {showKalender && (
+        <KalenderAbsensiPanel
+          todayDate={todayDate}
+          user={user}
+          initialMonthKey={periodMode === 'bulanan' ? monthKey : undefined}
+        />
+      )}
+
       {showArsip && user && (
         <ArsipPengesahanPanel
           activeApprovalCode={activeApproval?.status === 'disahkan' ? activeApproval.code : null}
@@ -870,7 +901,7 @@ export const RekapView: React.FC<RekapViewProps> = ({
         />
       )}
 
-      {!showArsip && (
+      {!showArsip && !showKalender && (
       <>
       {/* Filter Card */}
       <div className="rounded-2xl border border-slate-200 bg-white p-3 sm:p-4 space-y-2.5 sm:space-y-3">

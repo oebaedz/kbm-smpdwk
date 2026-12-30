@@ -367,19 +367,24 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
   }, [data]);
 
   const operationalSummary = useMemo(() => {
-    if (!data) return { digantikan: 0, denganTugas: 0, jamKosong: 0 };
+    if (!data) return { digantikan: 0, denganTugas: 0, jamKosong: 0, alihCuti: 0 };
     let digantikan = 0;
     let denganTugas = 0;
+    let alihCuti = 0;
     for (const row of data.semua_jam) {
-      if (row.ada_guru && row.status !== '' && row.status !== 'Hadir') {
-        if (row.pengganti_guru_nama) digantikan += 1;
-        if (row.tugas === 'Ya') denganTugas += 1;
+      if (row.ada_guru && row.status !== '') {
+        if (row.cuti_dari_guru_nama) alihCuti += 1;
+        if (row.status !== 'Hadir') {
+          if (row.pengganti_guru_nama) digantikan += 1;
+          if (row.tugas === 'Ya') denganTugas += 1;
+        }
       }
     }
     return {
       digantikan,
       denganTugas,
       jamKosong: data.total_jam_kosong,
+      alihCuti,
     };
   }, [data]);
 
@@ -399,11 +404,24 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
     const schoolPrefix = schoolProfile.nama_sekolah.trim()
       ? `*${schoolProfile.nama_sekolah.trim()}*\n`
       : '';
+    const rincianParts = [
+      `Hadir ${data.status_counts.Hadir}`,
+      `Izin ${data.status_counts.Izin}`,
+      `Sakit ${data.status_counts.Sakit}`,
+      `Alpha ${data.status_counts.Alpha}`,
+    ];
+    if (data.status_counts.Cuti > 0) {
+      rincianParts.push(`Cuti ${data.status_counts.Cuti}`);
+    }
+    const alihCutiNote =
+      operationalSummary.alihCuti > 0
+        ? `\nAlih Cuti: ${operationalSummary.alihCuti} jam (sudah digantikan guru pengganti)`
+        : '';
     const lines = [
       `${schoolPrefix}*BERITA ACARA KEHADIRAN GURU KBM*`,
       `${formatTanggalIndo(data.tanggal)}`,
       `Kehadiran: *${data.total_terisi > 0 ? formatPersenIndo(data.persentase) : 'Belum diisi'}* (${data.total_hadir}/${data.total_terisi} jam terisi · ${data.total_jam_kosong} jam tanpa guru)`,
-      `Rincian: Hadir ${data.status_counts.Hadir} · Izin ${data.status_counts.Izin} · Sakit ${data.status_counts.Sakit} · Alpha ${data.status_counts.Alpha} · Cuti ${data.status_counts.Cuti}`,
+      `Rincian: ${rincianParts.join(' · ')}${alihCutiNote}`,
     ];
     const notPresentOrNoTeacher = data.semua_jam.filter(
       (r) =>
@@ -1059,6 +1077,15 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                           {operationalSummary.denganTugas === 0 ? '-' : operationalSummary.denganTugas}
                         </strong>
                       </span>
+                      <span
+                        title="Jam guru cuti yang sudah dialihkan ke guru pengganti (tidak dihitung ganda dalam persentase kehadiran)."
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-violet-200/90 bg-violet-50/80 px-2.5 py-1 text-violet-800"
+                      >
+                        Alih Cuti:
+                        <strong className="font-mono tabular-nums">
+                          {operationalSummary.alihCuti === 0 ? '-' : `${operationalSummary.alihCuti} jam`}
+                        </strong>
+                      </span>
                     </div>
                   </div>
                 )}
@@ -1578,6 +1605,12 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                           Tugas diberikan:
                           <strong className="font-mono tabular-nums">
                             {operationalSummary.denganTugas === 0 ? '-' : operationalSummary.denganTugas}
+                          </strong>
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-3 py-1 text-violet-800">
+                          Alih Cuti:
+                          <strong className="font-mono tabular-nums">
+                            {operationalSummary.alihCuti === 0 ? '-' : `${operationalSummary.alihCuti} jam`}
                           </strong>
                         </span>
                       </div>

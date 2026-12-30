@@ -50,6 +50,7 @@ export interface Guru {
   kode: string;
   nama: string;
   aktif: boolean;
+  warna?: string;
   nomor_hp?: string | null; // Populated only for Admin
 }
 
@@ -110,6 +111,8 @@ export interface CutiPengalihanRow {
   guru_cuti_id: number;
   guru_cuti_kode?: string;
   guru_cuti_nama?: string;
+  kelas_id?: number | null;
+  kelas_nama?: string;
   pengganti_guru_id: number;
   pengganti_guru_kode?: string;
   pengganti_guru_nama?: string;
@@ -338,4 +341,40 @@ export const DEFAULT_SCHOOL_PROFILE: SchoolProfile = {
   kepala_sekolah: '',
   logo_url: '',
 };
+
+export interface JamPelajaranRow {
+  jam: string;
+  seninSabtu: string;
+  ahad: string;
+}
+
+export interface JadwalSettingsDb {
+  judul: string;
+  catatan: string;
+  jamList: JamPelajaranRow[];
+  updated_at?: string;
+  tableAvailable?: boolean;
+}
+
+export interface JamMusimanRow {
+  id: number;
+  nama: string;
+  tanggal_mulai: string;
+  tanggal_selesai: string;
+  jam_list: JamPelajaranRow[];
+  keterangan: string;
+  aktif: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface KalenderAbsensiDay {
+  tanggal: string;
+  hari: number;
+  is_holiday: boolean;
+  holiday_reason: string | null;
+  total_jadwal: number;
+  terisi: number;
+}
+
 

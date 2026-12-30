@@ -23,6 +23,7 @@ import {
 import { useSearchParams } from 'react-router-dom';
 import { formatPersenIndo, formatTanggalIndo } from '../lib/exportUtils.ts';
 import { useKbmCache } from '../lib/KbmCacheContext.tsx';
+import { resolveGuruColors } from '../lib/jadwalMatrixUtils.ts';
 import {
   deleteAttendanceDay,
   deleteAttendanceRow,
@@ -808,6 +809,18 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
               </div>
               {!insideGuruGroup && (
                 <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                  <span
+                    aria-hidden="true"
+                    className="h-2.5 w-2.5 rounded-full border border-black/15 shrink-0"
+                    style={{
+                      backgroundColor: resolveGuruColors(
+                        activeTeachers.find((t) => t.id === row.guru_id) ?? {
+                          id: row.guru_id,
+                          kode: row.guru_kode,
+                        }
+                      ).bg,
+                    }}
+                  />
                   <span className="text-[13px] sm:text-base font-semibold text-slate-900 truncate">
                     {row.guru_nama}
                   </span>
@@ -1330,6 +1343,18 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
                       )}
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
+                          <span
+                            aria-hidden="true"
+                            className="h-2.5 w-2.5 rounded-full border border-black/15 shrink-0"
+                            style={{
+                              backgroundColor: resolveGuruColors(
+                                activeTeachers.find((t) => t.id === group.guru_id) ?? {
+                                  id: group.guru_id,
+                                  kode: group.guru_kode,
+                                }
+                              ).bg,
+                            }}
+                          />
                           <span className="text-[13px] sm:text-base font-semibold text-slate-900 truncate">
                             {group.guru_nama}
                           </span>

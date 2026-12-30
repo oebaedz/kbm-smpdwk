@@ -4,6 +4,8 @@ import {
   HARI_NAMES,
   type Guru,
   type JadwalRow,
+  type JamMusimanRow,
+  type JamPelajaranRow,
   type Kelas,
   type PiketRow,
   type SchoolProfile,
@@ -16,16 +18,50 @@ export const SCHOOL_DAYS = [6, 0, 1, 2, 3, 4] as const; // Sabtu, Ahad, Senin, S
 
 export const JADWAL_META_STORAGE_KEY = 'kbm_jadwal_matrix_meta_v1';
 
-export interface JamPelajaranRow {
-  jam: string;
-  seninSabtu: string;
-  ahad: string;
-}
+export type { JamPelajaranRow };
 
 export interface JadwalPrintMeta {
   judul: string;
   catatan: string;
   jamList: JamPelajaranRow[];
+}
+
+export function getJamMusimanStoragePath(musimanId: number, hari: number): string {
+  return `musiman/${musimanId}/hari-${hari}.jpg`;
+}
+
+export function resolveEffectiveJamList(
+  targetDate: string | undefined,
+  defaultJamList: JamPelajaranRow[],
+  musimanList: JamMusimanRow[]
+): { jamList: JamPelajaranRow[]; activeMusiman: JamMusimanRow | null } {
+  const fallback =
+    Array.isArray(defaultJamList) && defaultJamList.length > 0
+      ? defaultJamList
+      : DEFAULT_JAM_LIST;
+  if (!targetDate || !Array.isArray(musimanList) || musimanList.length === 0) {
+    return { jamList: fallback, activeMusiman: null };
+  }
+  const matches = musimanList
+    .filter(
+      (m) =>
+        m.aktif &&
+        m.tanggal_mulai <= targetDate &&
+        m.tanggal_selesai >= targetDate &&
+        Array.isArray(m.jam_list) &&
+        m.jam_list.length > 0
+    )
+    .sort((a, b) => {
+      // Prioritaskan rentang paling spesifik (tanggal_mulai paling baru, lalu durasi terpendek)
+      if (a.tanggal_mulai !== b.tanggal_mulai) {
+        return b.tanggal_mulai.localeCompare(a.tanggal_mulai);
+      }
+      return a.tanggal_selesai.localeCompare(b.tanggal_selesai);
+    });
+  if (matches.length === 0) {
+    return { jamList: fallback, activeMusiman: null };
+  }
+  return { jamList: matches[0].jam_list, activeMusiman: matches[0] };
 }
 
 export const DEFAULT_JAM_LIST: JamPelajaranRow[] = [
@@ -127,6 +163,45 @@ export function indexToAlphaCode(idx: number): string {
 
 export function getGuruColor(codeIdx: number): { bg: string; text: string } {
   return GURU_COLOR_PALETTE[Math.abs(codeIdx) % GURU_COLOR_PALETTE.length];
+}
+
+export function getReadableTextOnHex(hex: string): string {
+  const [r, g, b] = hexToRgb(hex);
+  // Persepsi kecerahan sRGB (WCAG/YIQ cepat)
+  const yiq = (r * 299 + g * 587 + b * 114) / 1000;
+  return yiq >= 152 ? '#0f172a' : '#ffffff';
+}
+
+function stableHash(str: string): number {
+  let h = 0;
+  for (let i = 0; i < str.length; i++) {
+    h = (h * 31 + str.charCodeAt(i)) | 0;
+  }
+  return Math.abs(h);
+}
+
+/**
+ * Mengembalikan warna global yang melekat pada guru:
+ * - Jika `guru.warna` terisi hex valid (#RRGGBB), pakai warna pilihan tersebut + kontras teks otomatis.
+ * - Jika belum diisi, pakai warna deterministik dari palet berdasarkan kode/ID guru.
+ */
+export function resolveGuruColors(
+  guru: Pick<Guru, 'id' | 'kode' | 'warna'> | null | undefined,
+  fallbackIdx?: number
+): { bg: string; text: string; isCustom: boolean } {
+  const raw = (guru?.warna || '').trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(raw)) {
+    const bg = raw.toLowerCase();
+    return { bg, text: getReadableTextOnHex(bg), isCustom: true };
+  }
+  const seed =
+    fallbackIdx !== undefined
+      ? fallbackIdx
+      : guru
+        ? stableHash(guru.kode || String(guru.id))
+        : 0;
+  const c = getGuruColor(seed);
+  return { bg: c.bg, text: c.text, isCustom: false };
 }
 
 export function getMapelColor(numIdx: number): { bg: string; text: string } {
@@ -433,7 +508,7 @@ export function buildEffectiveScheduleMatrix(params: {
   sortedGuruIds.forEach((gid) => {
     const g = guruById.get(gid);
     const idx = guruLegend.length;
-    const color = getGuruColor(idx);
+    const color = resolveGuruColors(g, idx);
     const entry: GuruLegendEntry = {
       kg: indexToAlphaCode(idx),
       label: g?.nama || `Guru ${gid}`,
