@@ -67,11 +67,19 @@ function serializeEditableRows(items: AbsensiScheduleRow[]): string {
     .join('\n');
 }
 
+function hasDinasInfo(row: AbsensiScheduleRow): boolean {
+  return (
+    row.status === 'Hadir' &&
+    row.kelas_jenis !== 'piket' &&
+    Boolean(row.pengganti_guru_id || row.tugas || row.keterangan.trim())
+  );
+}
+
 function isRowIncomplete(row: AbsensiScheduleRow): boolean {
   if (row.status === '') return true;
   if (row.status !== 'Hadir' && row.kelas_jenis !== 'piket') {
-    if (!row.pengganti_guru_id) return true;
     if (row.tugas !== 'Ya' && row.tugas !== 'Tidak') return true;
+    if (row.tugas === 'Ya' && !row.pengganti_guru_id) return true;
   }
   return false;
 }
@@ -79,11 +87,10 @@ function isRowIncomplete(row: AbsensiScheduleRow): boolean {
 function getRowMissingReason(row: AbsensiScheduleRow): string | null {
   if (row.status === '') return 'Status wajib diisi';
   if (row.status !== 'Hadir' && row.kelas_jenis !== 'piket') {
-    const missingSub = !row.pengganti_guru_id;
     const missingTask = row.tugas !== 'Ya' && row.tugas !== 'Tidak';
-    if (missingSub && missingTask) return 'Pengganti & tugas wajib diisi';
-    if (missingSub) return 'Guru pengganti wajib dipilih';
+    const missingSub = row.tugas === 'Ya' && !row.pengganti_guru_id;
     if (missingTask) return 'Status tugas wajib diisi';
+    if (missingSub) return 'Guru pengganti wajib dipilih (ada tugas)';
   }
   return null;
 }
@@ -163,6 +170,7 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
   const [search, setSearch] = useState('');
   const [issueHighlightKeys, setIssueHighlightKeys] = useState<Set<string>>(new Set());
   const [pinnedEmptyKeys, setPinnedEmptyKeys] = useState<Set<string>>(new Set());
+  const [expandedDinasKeys, setExpandedDinasKeys] = useState<Set<string>>(new Set());
   const [confirmDeleteDay, setConfirmDeleteDay] = useState(false);
   const [rowToDelete, setRowToDelete] = useState<AbsensiScheduleRow | null>(null);
   const [deletingRow, setDeletingRow] = useState(false);
@@ -229,6 +237,7 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
 
       setIssueHighlightKeys(new Set());
       setPinnedEmptyKeys(new Set());
+      setExpandedDinasKeys(new Set());
       setConfirmDeleteDay(false);
 
       if (cachedDaily && !opts?.force) {
@@ -309,13 +318,10 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
 
   const applyRowPatch = (row: AbsensiScheduleRow, patch: Partial<AbsensiScheduleRow>): AbsensiScheduleRow => {
     const updated = { ...row, ...patch };
-    if (updated.status === 'Hadir' || updated.kelas_jenis === 'piket') {
+    if (updated.kelas_jenis === 'piket') {
       updated.pengganti_guru_id = null;
       updated.pengganti_guru_nama = null;
       updated.tugas = '';
-      if (updated.status === 'Hadir') {
-        updated.keterangan = '';
-      }
     }
     return updated;
   };
@@ -423,14 +429,14 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
         if (!targetKeySet.has(r.key)) return r;
 
         let nextRow: AbsensiScheduleRow;
-        if (sourceRow.status === 'Hadir' || r.kelas_jenis === 'piket') {
+        if (r.kelas_jenis === 'piket') {
           nextRow = {
             ...r,
             status: sourceRow.status,
             pengganti_guru_id: null,
             pengganti_guru_nama: null,
             tugas: '',
-            keterangan: sourceRow.status === 'Hadir' ? '' : sourceRow.keterangan,
+            keterangan: sourceRow.keterangan,
           };
         } else if (sourceRow.kelas_jenis === 'piket') {
           // Jangan hapus pengganti/tugas jam mengajar yang sudah diisi jika disamakan dari baris piket
@@ -440,6 +446,7 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
             keterangan: sourceRow.keterangan || r.keterangan,
           };
         } else {
+          // Salin status beserta keterangan/tugas/pengganti (termasuk jika Hadir + Dinas/Titip atau Hadir biasa)
           nextRow = {
             ...r,
             status: sourceRow.status,
@@ -521,7 +528,7 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
     setSaving(true);
     try {
       const items = rows.map((r) => {
-        const skipSubAndTask = r.status === 'Hadir' || r.kelas_jenis === 'piket';
+        const skipSubAndTask = r.kelas_jenis === 'piket';
         return {
           kelas_id: r.kelas_id,
           jam: r.jam,
@@ -529,9 +536,9 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
           cuti_dari_guru_id: r.kelas_jenis === 'piket' ? null : (r.cuti_dari_guru_id ?? null),
           mapel: r.mapel && r.mapel !== '-' && r.kelas_jenis !== 'piket' ? r.mapel : '',
           status: r.status,
-          pengganti_guru_id: skipSubAndTask ? null : r.pengganti_guru_id,
-          tugas: skipSubAndTask ? null : r.tugas,
-          keterangan: r.status === 'Hadir' ? '' : r.keterangan,
+          pengganti_guru_id: skipSubAndTask ? null : (r.pengganti_guru_id || null),
+          tugas: skipSubAndTask ? null : (r.tugas || null),
+          keterangan: r.keterangan,
         };
       });
 
@@ -752,6 +759,7 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
       row.status !== '' &&
       row.status !== 'Hadir' &&
       row.kelas_jenis !== 'piket' &&
+      row.tugas === 'Ya' &&
       !row.pengganti_guru_id;
     const missingTugas =
       isHighlighted &&
@@ -760,7 +768,11 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
       row.kelas_jenis !== 'piket' &&
       row.tugas !== 'Ya' &&
       row.tugas !== 'Tidak';
-    const showExtra = row.status !== '' && row.status !== 'Hadir';
+    const isHadirNonPiket = row.status === 'Hadir' && row.kelas_jenis !== 'piket';
+    const rowHasDinas = hasDinasInfo(row);
+    const isDinasOpen = isHadirNonPiket && (expandedDinasKeys.has(row.key) || rowHasDinas);
+    const showExtra = (row.status !== '' && row.status !== 'Hadir') || isDinasOpen;
+    const subRequired = row.status !== 'Hadir' && row.tugas === 'Ya';
     const piketCandidates = piketTeachersToday.filter((g) => g.id !== row.guru_id);
     const hasPiketCandidates = piketCandidates.length > 0;
     const fallbackCandidates = hasPiketCandidates
@@ -911,14 +923,106 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
           </div>
         </div>
 
+        {isHadirNonPiket && !isDinasOpen && daily?.can_edit && (
+          <div className="mt-1.5 flex items-center justify-start">
+            <button
+              type="button"
+              onClick={() =>
+                setExpandedDinasKeys((prev) => {
+                  const next = new Set(prev);
+                  next.add(row.key);
+                  return next;
+                })
+              }
+              className="inline-flex items-center gap-1 rounded-lg border border-dashed border-sky-300 bg-sky-50/60 px-2 py-1 text-[11px] font-medium text-sky-800 hover:bg-sky-50 transition-colors"
+            >
+              + Dinas / Pengganti
+            </button>
+          </div>
+        )}
+
         {showExtra && (
-          <div className="mt-2.5 pt-2.5 border-t border-slate-100 space-y-2">
+          <div className={`mt-2.5 pt-2.5 border-t space-y-2 ${isHadirNonPiket ? 'border-sky-100' : 'border-slate-100'}`}>
+            {isHadirNonPiket && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-200/80 bg-sky-50/70 px-2.5 py-1.5 text-[11px]">
+                <span className="font-medium text-sky-900">
+                  Dinas / Titip Tugas · tetap terhitung Hadir
+                </span>
+                {daily?.can_edit && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      updateRow(row.key, {
+                        pengganti_guru_id: null,
+                        pengganti_guru_nama: null,
+                        tugas: '',
+                        keterangan: '',
+                      });
+                      setExpandedDinasKeys((prev) => {
+                        const next = new Set(prev);
+                        next.delete(row.key);
+                        return next;
+                      });
+                    }}
+                    className="font-semibold text-sky-800 hover:text-sky-950 underline underline-offset-2"
+                  >
+                    {rowHasDinas ? 'Bersihkan' : 'Tutup'}
+                  </button>
+                )}
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 sm:gap-3">
               {row.kelas_jenis !== 'piket' && (
                 <>
+                  <div className="sm:col-span-3">
+                    <label className="block text-[11px] sm:text-xs font-medium text-slate-700 mb-1">
+                      Ada Tugas?{' '}
+                      {isHadirNonPiket ? (
+                        <span className="font-normal text-slate-400">(Opsional)</span>
+                      ) : (
+                        <span className="text-rose-600">*</span>
+                      )}
+                    </label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(['Ya', 'Tidak'] as TugasOption[]).map((opt) => (
+                        <button
+                          key={opt}
+                          type="button"
+                          disabled={!daily?.can_edit}
+                          onClick={() =>
+                            updateRow(row.key, {
+                              tugas: isHadirNonPiket && row.tugas === opt ? '' : opt,
+                            })
+                          }
+                          className={`rounded-xl border py-2 text-xs font-semibold min-h-[40px] sm:min-h-[44px] ${
+                            row.tugas === opt
+                              ? 'border-slate-900 bg-slate-900 text-white'
+                              : missingTugas
+                              ? 'border-rose-400 bg-rose-50/40 text-rose-800 hover:bg-rose-50'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          {opt}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
                   <div className="sm:col-span-5">
                     <label className="block text-[11px] sm:text-xs font-medium text-slate-700 mb-1">
-                      Guru Pengganti (Piket Hari Ini) <span className="text-rose-600">*</span>
+                      Guru Pengganti{' '}
+                      {subRequired ? (
+                        <span className="text-rose-600">*</span>
+                      ) : (
+                        <span className="font-normal text-slate-400">
+                          {isHadirNonPiket
+                            ? '(Opsional)'
+                            : row.tugas === 'Tidak'
+                            ? '(Opsional — tanpa tugas)'
+                            : '(Opsional jika tidak ada tugas)'}
+                        </span>
+                      )}
                     </label>
                     <select
                       disabled={!daily?.can_edit}
@@ -940,9 +1044,11 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
                       }`}
                     >
                       <option value="">
-                        {hasPiketCandidates
-                          ? '-- Pilih Guru Piket Pengganti --'
-                          : '-- Pilih Guru Pengganti (Belum ada jadwal piket) --'}
+                        {subRequired
+                          ? hasPiketCandidates
+                            ? '-- Pilih Guru Piket Pengganti --'
+                            : '-- Pilih Guru Pengganti (Belum ada jadwal piket) --'
+                          : '— Tanpa pengganti —'}
                       </option>
                       {piketCandidates.map((g) => (
                         <option key={g.id} value={g.id}>
@@ -966,31 +1072,6 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
                       </p>
                     )}
                   </div>
-
-                  <div className="sm:col-span-3">
-                    <label className="block text-[11px] sm:text-xs font-medium text-slate-700 mb-1">
-                      Ada Tugas? <span className="text-rose-600">*</span>
-                    </label>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {(['Ya', 'Tidak'] as TugasOption[]).map((opt) => (
-                        <button
-                          key={opt}
-                          type="button"
-                          disabled={!daily?.can_edit}
-                          onClick={() => updateRow(row.key, { tugas: opt })}
-                          className={`rounded-xl border py-2 text-xs font-semibold min-h-[40px] sm:min-h-[44px] ${
-                            row.tugas === opt
-                              ? 'border-slate-900 bg-slate-900 text-white'
-                              : missingTugas
-                              ? 'border-rose-400 bg-rose-50/40 text-rose-800 hover:bg-rose-50'
-                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                          }`}
-                        >
-                          {opt}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
                 </>
               )}
 
@@ -998,6 +1079,8 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
                 <label className="block text-[11px] sm:text-xs font-medium text-slate-700 mb-1">
                   {row.kelas_jenis === 'piket'
                     ? 'Alasan / Keterangan Piket Tidak Hadir (Opsional)'
+                    : isHadirNonPiket
+                    ? 'Keterangan Dinas / Catatan (Tampil di Berita Acara)'
                     : 'Alasan Tidak Masuk (Tampil di Berita Acara)'}
                 </label>
                 <input
@@ -1005,7 +1088,11 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
                   disabled={!daily?.can_edit}
                   value={row.keterangan}
                   onChange={(e) => updateRow(row.key, { keterangan: e.target.value })}
-                  placeholder="Contoh: Tugas luar / Sakit demam"
+                  placeholder={
+                    isHadirNonPiket
+                      ? 'Contoh: Dinas luar / MGMP / Rapat dinas'
+                      : 'Contoh: Tugas luar / Sakit demam'
+                  }
                   className="w-full rounded-xl border border-slate-300 bg-white px-2.5 sm:px-3 py-2 text-xs sm:text-sm text-slate-900 min-h-[40px] sm:min-h-[44px]"
                 />
               </div>
@@ -1045,11 +1132,14 @@ export const InputHarianView: React.FC<InputHarianViewProps> = ({
               </span>
             )}
           </div>
-          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            {formatTanggalIndo(tanggal)} ·{' '}
-            {user.peran === 'admin'
-              ? 'Akses Admin'
-              : 'Petugas Piket (Batas H+3)'}
+          <p className="text-xs sm:text-sm text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+            <span className="whitespace-nowrap">{formatTanggalIndo(tanggal)}</span>
+            <span aria-hidden="true">·</span>
+            <span className="whitespace-nowrap">
+              {user.peran === 'admin'
+                ? 'Akses Admin'
+                : 'Petugas Piket (Batas H+3)'}
+            </span>
           </p>
         </div>
 

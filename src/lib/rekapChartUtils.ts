@@ -403,15 +403,16 @@ export interface RenderBeritaAcaraChartsParams {
   totalTerisi: number;
   totalHadir: number;
   totalJamKosong: number;
+  alihCuti?: number;
   classStats: BeritaAcaraClassStat[];
   persenColors?: PersenColorConfig;
 }
 
 /**
  * Menggambar ringkasan visual harian Berita Acara dalam 3 kartu modern:
- * 1) Donut Ring Komposisi Kehadiran Hari Ini
- * 2) Horizontal Rounded Bar Kehadiran per Kelas (menggantikan performa guru yang kurang relevan untuk harian)
- * 3) Grid KPI 2x3 bernuansa lembut (Jam Terisi, Hadir, Sakit, Izin, Alpha, Cuti)
+ * 1) Donut Ring Komposisi Kehadiran Hari Ini (tanpa Cuti)
+ * 2) Horizontal Rounded Bar Kehadiran per Kelas
+ * 3) Grid KPI 2x3 bernuansa lembut (Terisi, Hadir, Sakit, Izin, Alpha, Alih Cuti)
  * Rasio aspek: 1140 x 260 (2x DPR).
  */
 export function renderBeritaAcaraSummaryChartsDataUrl(
@@ -422,6 +423,7 @@ export function renderBeritaAcaraSummaryChartsDataUrl(
     totalTerisi,
     totalHadir,
     totalJamKosong,
+    alihCuti = 0,
     classStats,
     persenColors = DEFAULT_PERSEN_COLORS,
   } = params;
@@ -528,7 +530,6 @@ export function renderBeritaAcaraSummaryChartsDataUrl(
     { label: 'Sakit', value: statusCounts.Sakit, color: '#d97706' },
     { label: 'Izin', value: statusCounts.Izin, color: '#0284c7' },
     { label: 'Alpha', value: statusCounts.Alpha, color: '#e11d48' },
-    { label: 'Cuti', value: statusCounts.Cuti, color: '#4f46e5' },
   ];
   const activeSlices = pieItems.filter((it) => it.value > 0);
   const pieSum = activeSlices.reduce((s, it) => s + it.value, 0);
@@ -579,8 +580,8 @@ export function renderBeritaAcaraSummaryChartsDataUrl(
 
   const legendX = x1 + 186;
   const legendW = card1W - 204;
-  const legendStartY = padY + 84;
-  const legendRowGap = 31;
+  const legendStartY = padY + 95;
+  const legendRowGap = 35;
 
   pieItems.forEach((it, idx) => {
     const ly = legendStartY + idx * legendRowGap;
@@ -698,7 +699,7 @@ export function renderBeritaAcaraSummaryChartsDataUrl(
     [
       { label: 'Izin', value: statusCounts.Izin, color: '#0369a1', bg: '#f0f9ff', border: '#bae6fd' },
       { label: 'Alpha', value: statusCounts.Alpha, color: '#be123c', bg: '#fff1f2', border: '#fecdd3' },
-      { label: 'Cuti', value: statusCounts.Cuti, color: '#4338ca', bg: '#eef2ff', border: '#c7d2fe' },
+      { label: 'Alih Cuti', value: alihCuti, color: '#6d28d9', bg: '#f5f3ff', border: '#ddd6fe' },
     ],
   ];
 

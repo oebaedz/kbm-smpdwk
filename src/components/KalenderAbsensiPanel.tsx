@@ -192,7 +192,7 @@ export const KalenderAbsensiPanel: React.FC<KalenderAbsensiPanelProps> = ({
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
-            <div className="px-2.5 text-xs sm:text-sm font-bold text-slate-900 text-center min-w-[140px]">
+            <div className="px-2 text-[11px] sm:text-sm font-bold text-slate-900 text-center min-w-[132px] whitespace-nowrap">
               {currentRange.label}
             </div>
             <button
@@ -416,9 +416,9 @@ export const KalenderAbsensiPanel: React.FC<KalenderAbsensiPanelProps> = ({
       {selectedDay ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-0.5">
-            <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+            <div className="flex items-center gap-2 text-[13px] sm:text-sm font-bold text-slate-900">
               <CalendarDays className="w-4 h-4 text-teal-700 shrink-0" />
-              <span>
+              <span className="whitespace-nowrap">
                 {HARI_NAMES[selectedDay.hari]}, {formatTanggalTanpaHariIndo(selectedDay.tanggal)}
               </span>
             </div>

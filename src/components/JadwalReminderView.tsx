@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
@@ -11,6 +11,7 @@ import {
   Copy,
   FileText,
   ImageDown,
+  Loader2,
   RefreshCw,
   RotateCcw,
   Save,
@@ -123,6 +124,7 @@ export const JadwalReminderView: React.FC<JadwalReminderViewProps> = ({
   schoolProfile,
 }) => {
   const { toastSuccess, toastError } = useToast();
+  const sendingManualRef = useRef(false);
 
   const [loading, setLoading] = useState(true);
   const [allJadwal, setAllJadwal] = useState<JadwalRow[]>([]);
@@ -373,6 +375,7 @@ export const JadwalReminderView: React.FC<JadwalReminderViewProps> = ({
   };
 
   const handleSendManual = async () => {
+    if (sendingManualRef.current) return;
     if (!previewDataUrl) {
       toastError('Gambar jadwal belum tersedia.');
       return;
@@ -385,6 +388,7 @@ export const JadwalReminderView: React.FC<JadwalReminderViewProps> = ({
     const suffix = useSpecificDate ? targetDate : 'mingguan';
     const filename = `jadwal-${HARI_NAMES[activeHari].toLowerCase()}-${suffix}.jpg`;
 
+    sendingManualRef.current = true;
     setSendingManual(true);
     try {
       await sendWahaImageMessage({
@@ -397,6 +401,7 @@ export const JadwalReminderView: React.FC<JadwalReminderViewProps> = ({
     } catch (err) {
       toastError(err instanceof Error ? err.message : 'Gagal mengirim gambar jadwal ke WAHA.');
     } finally {
+      sendingManualRef.current = false;
       setSendingManual(false);
     }
   };
@@ -755,9 +760,13 @@ SELECT cron.schedule(
                     type="button"
                     onClick={handleSendManual}
                     disabled={sendingManual || !manualGroupId}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white px-4 py-2 text-xs font-semibold transition-colors disabled:opacity-50 min-h-[38px] shrink-0"
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white px-4 py-2 text-xs font-semibold transition-colors disabled:opacity-60 disabled:cursor-not-allowed min-h-[38px] shrink-0"
                   >
-                    <Send className="w-3.5 h-3.5" />
+                    {sendingManual ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Send className="w-3.5 h-3.5" />
+                    )}
                     {sendingManual ? 'Mengirim...' : 'Kirim ke Grup WAHA'}
                   </button>
                 </div>

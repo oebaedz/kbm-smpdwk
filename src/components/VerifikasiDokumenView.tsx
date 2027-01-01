@@ -248,7 +248,8 @@ export const VerifikasiDokumenView: React.FC<VerifikasiDokumenViewProps> = ({
             </div>
           )}
           <div className="pt-1 text-[11px] text-slate-400">
-            Tanggal laporan: {formatTanggalIndo(doc.periode_selesai)}
+            Tanggal laporan:{' '}
+            <span className="whitespace-nowrap">{formatTanggalIndo(doc.periode_selesai)}</span>
           </div>
         </div>
 

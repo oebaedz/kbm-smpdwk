@@ -6,9 +6,11 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  ClipboardCheck,
   ClipboardList,
   Copy,
   ImageDown,
+  Loader2,
   MessageSquareShare,
   Send,
   ShieldCheck,
@@ -75,6 +77,18 @@ function shortenGuruName(fullName: string): string {
     return `${parts[0]} ${parts[1]} ${parts[2][0]}.`;
   }
   return `${parts[0]} ${parts[1][0]}.`;
+}
+
+function isDinasSlot(row: BeritaAcaraSlotRow): boolean {
+  return (
+    row.ada_guru &&
+    row.status === 'Hadir' &&
+    Boolean(
+      row.pengganti_guru_nama ||
+        row.tugas ||
+        (row.keterangan && row.keterangan.trim() !== '')
+    )
+  );
 }
 
 function mergeConsecutiveSlots(rows: BeritaAcaraSlotRow[]): MergedBeritaSlot[] {
@@ -206,6 +220,7 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
 
   const cardRef = useRef<HTMLDivElement>(null);
   const exportRef = useRef<HTMLDivElement>(null);
+  const sendingWaRef = useRef(false);
 
   useEffect(() => {
     setLogoError(false);
@@ -367,14 +382,17 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
   }, [data]);
 
   const operationalSummary = useMemo(() => {
-    if (!data) return { digantikan: 0, denganTugas: 0, jamKosong: 0, alihCuti: 0 };
+    if (!data) return { digantikan: 0, denganTugas: 0, jamKosong: 0, alihCuti: 0, dinas: 0 };
     let digantikan = 0;
     let denganTugas = 0;
     let alihCuti = 0;
+    let dinas = 0;
     for (const row of data.semua_jam) {
       if (row.ada_guru && row.status !== '') {
         if (row.cuti_dari_guru_nama) alihCuti += 1;
-        if (row.status !== 'Hadir') {
+        if (isDinasSlot(row)) {
+          dinas += 1;
+        } else if (row.status !== 'Hadir') {
           if (row.pengganti_guru_nama) digantikan += 1;
           if (row.tugas === 'Ya') denganTugas += 1;
         }
@@ -385,6 +403,7 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
       denganTugas,
       jamKosong: data.total_jam_kosong,
       alihCuti,
+      dinas,
     };
   }, [data]);
 
@@ -395,9 +414,10 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
       totalTerisi: data.total_terisi,
       totalHadir: data.total_hadir,
       totalJamKosong: data.total_jam_kosong,
+      alihCuti: operationalSummary.alihCuti,
       classStats: dailyClassStats,
     });
-  }, [data, dailyClassStats]);
+  }, [data, dailyClassStats, operationalSummary.alihCuti]);
 
   const buildSummaryText = (): string => {
     if (!data || isExportDisabled) return '';
@@ -417,11 +437,15 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
       operationalSummary.alihCuti > 0
         ? `\nAlih Cuti: ${operationalSummary.alihCuti} jam (sudah digantikan guru pengganti)`
         : '';
+    const dinasNote =
+      operationalSummary.dinas > 0
+        ? `\nDinas/Titip Tugas: ${operationalSummary.dinas} jam (tetap terhitung hadir)`
+        : '';
     const lines = [
       `${schoolPrefix}*BERITA ACARA KEHADIRAN GURU KBM*`,
       `${formatTanggalIndo(data.tanggal)}`,
       `Kehadiran: *${data.total_terisi > 0 ? formatPersenIndo(data.persentase) : 'Belum diisi'}* (${data.total_hadir}/${data.total_terisi} jam terisi · ${data.total_jam_kosong} jam tanpa guru)`,
-      `Rincian: ${rincianParts.join(' · ')}${alihCutiNote}`,
+      `Rincian: ${rincianParts.join(' · ')}${alihCutiNote}${dinasNote}`,
     ];
     const notPresentOrNoTeacher = data.semua_jam.filter(
       (r) =>
@@ -439,10 +463,26 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
           const cutiTag = item.cuti_dari_guru_nama
             ? ` (Ganti cuti: ${shortenGuruName(item.cuti_dari_guru_nama)})`
             : '';
+          const subLabel =
+            item.pengganti_guru_nama ||
+            (item.tugas === 'Tidak' ? 'Tanpa pengganti' : '-');
           lines.push(
-            `${idx + 1}. Jam ${item.jam} (${item.kelas_nama}) · ${item.mapel} · ${item.guru_nama}${cutiTag} [${item.status}]${item.keterangan ? ` · Ket: ${item.keterangan}` : ''} · Tugas: ${item.tugas || '-'} · Pengganti: ${item.pengganti_guru_nama || '-'}`
+            `${idx + 1}. Jam ${item.jam} (${item.kelas_nama}) · ${item.mapel} · ${item.guru_nama}${cutiTag} [${item.status}]${item.keterangan ? ` · Ket: ${item.keterangan}` : ''} · Tugas: ${item.tugas || '-'} · Pengganti: ${subLabel}`
           );
         }
+      });
+    }
+    const dinasRows = data.semua_jam.filter(isDinasSlot);
+    if (dinasRows.length > 0) {
+      lines.push(`\n*Catatan Dinas / Titip Tugas (Terhitung Hadir):*`);
+      dinasRows.forEach((item, idx) => {
+        const details: string[] = [];
+        if (item.keterangan?.trim()) details.push(`Ket: ${item.keterangan.trim()}`);
+        if (item.tugas) details.push(`Tugas: ${item.tugas}`);
+        if (item.pengganti_guru_nama) details.push(`Pengganti: ${item.pengganti_guru_nama}`);
+        lines.push(
+          `${idx + 1}. Jam ${item.jam} (${item.kelas_nama}) · ${item.mapel} · ${item.guru_nama}${details.length > 0 ? ` · ${details.join(' · ')}` : ''}`
+        );
       });
     }
     return lines.join('\n');
@@ -516,14 +556,19 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
 
   const handleSendWhatsApp = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isExportDisabled) return;
+    if (sendingWaRef.current || isExportDisabled) return;
     const target = exportRef.current || cardRef.current;
     if (!target || !data || !selectedGroupId || !wahaSettings) return;
     const targetGroup = wahaSettings.groups.find((g) => g.id === selectedGroupId);
     if (!targetGroup) return;
 
+    sendingWaRef.current = true;
     setSendingWa(true);
     try {
+      // Beri kesempatan browser menampilkan spinner & tombol nonaktif sebelum render gambar berat
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => setTimeout(resolve, 0));
+      });
       const dataUrl = await renderElementToImage(target, 'png');
       await sendBeritaAcaraViaEdgeFunction({
         session: wahaSettings.session_name,
@@ -539,6 +584,7 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
     } catch (err) {
       toastError(err, 'Gagal mengirim ke WhatsApp.');
     } finally {
+      sendingWaRef.current = false;
       setSendingWa(false);
     }
   };
@@ -578,12 +624,27 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
       return 'Belum diabsen';
     }
     if (row.status === 'Hadir') {
-      return '—';
+      return row.keterangan && row.keterangan.trim().length > 0
+        ? row.keterangan.trim()
+        : '—';
     }
     if (row.keterangan && row.keterangan.trim().length > 0) {
       return row.keterangan.trim();
     }
     return `Alasan: ${row.status}`;
+  };
+
+  const renderPenggantiCell = (row: BeritaAcaraSlotRow) => {
+    if (row.pengganti_guru_nama) return row.pengganti_guru_nama;
+    if (
+      row.ada_guru &&
+      row.status !== '' &&
+      row.status !== 'Hadir' &&
+      row.tugas === 'Tidak'
+    ) {
+      return <span className="italic text-slate-400">Tanpa pengganti</span>;
+    }
+    return '—';
   };
 
   const renderSlotStatusBadge = (row: BeritaAcaraSlotRow) => {
@@ -608,14 +669,22 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
         </span>
       );
     }
+    const dinas = isDinasSlot(row);
     return (
-      <span
-        className={`inline-block rounded-md border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
-          STATUS_BADGE[row.status] || 'bg-slate-100 text-slate-700'
-        }`}
-      >
-        {row.status}
-      </span>
+      <div className="inline-flex flex-col items-end sm:items-start gap-0.5">
+        <span
+          className={`inline-block rounded-md border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
+            STATUS_BADGE[row.status] || 'bg-slate-100 text-slate-700'
+          }`}
+        >
+          {row.status}
+        </span>
+        {dinas && (
+          <span className="inline-block rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-800 leading-none whitespace-nowrap">
+            Dinas / Titip
+          </span>
+        )}
+      </div>
     );
   };
 
@@ -745,10 +814,10 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
             className={
               isExport
                 ? 'flex items-center justify-between gap-4'
-                : 'flex items-center justify-between gap-3 sm:gap-4'
+                : 'flex flex-col items-start gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4'
             }
           >
-            <div className="min-w-0">
+            <div className="min-w-0 max-w-full">
               <p
                 className={`font-semibold uppercase tracking-wider text-emerald-200 ${
                   isExport ? 'text-xs' : 'text-[10px] sm:text-xs'
@@ -760,8 +829,8 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                   : ''}
               </p>
               <h2
-                className={`mt-1 font-extrabold text-white leading-snug ${
-                  isExport ? 'text-2xl' : 'text-base sm:text-2xl'
+                className={`mt-1 font-extrabold text-white leading-snug whitespace-nowrap ${
+                  isExport ? 'text-2xl' : 'text-[15px] sm:text-2xl'
                 }`}
               >
                 {formatTanggalIndo(data.tanggal)}
@@ -770,20 +839,22 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
 
             {!data.is_holiday && !isUnfilled && (
               <div
-                className={`shrink-0 rounded-2xl border border-white/20 bg-white/10 text-right ${
-                  isExport ? 'px-5 py-2.5' : 'px-3 py-1.5 sm:px-5 sm:py-2.5'
+                className={`shrink-0 rounded-2xl border border-white/20 bg-white/10 ${
+                  isExport
+                    ? 'px-5 py-2.5 text-right'
+                    : 'w-full sm:w-auto px-3.5 py-2 sm:px-5 sm:py-2.5 flex items-center justify-between gap-3 sm:block text-left sm:text-right'
                 }`}
               >
                 <div
                   className={`font-extrabold tracking-tight tabular-nums text-white font-mono leading-none ${
-                    isExport ? 'text-4xl' : 'text-2xl sm:text-4xl'
+                    isExport ? 'text-4xl' : 'text-xl sm:text-4xl'
                   }`}
                 >
                   {data.total_terisi > 0 ? formatPersenIndo(data.persentase) : '—'}
                 </div>
                 <div
-                  className={`mt-1 text-emerald-100 tabular-nums whitespace-nowrap ${
-                    isExport ? 'text-xs' : 'text-[10px] sm:text-xs'
+                  className={`text-emerald-100 tabular-nums whitespace-nowrap ${
+                    isExport ? 'mt-1 text-xs' : 'sm:mt-1 text-[11px] sm:text-xs'
                   }`}
                 >
                   {data.total_hadir}/{data.total_terisi} jam hadir (tanpa piket)
@@ -791,6 +862,144 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
               </div>
             )}
           </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderPiketAndOpsRow = (isExport: boolean) => {
+    const activeOpsItems = [
+      {
+        key: 'kosong',
+        label: 'Tanpa Guru',
+        value: operationalSummary.jamKosong,
+        cls: 'border-slate-200 bg-white text-slate-700',
+        valCls: 'text-slate-900',
+      },
+      {
+        key: 'diganti',
+        label: 'Digantikan',
+        value: operationalSummary.digantikan,
+        cls: 'border-indigo-200 bg-white text-indigo-800',
+        valCls: 'text-indigo-900',
+      },
+      {
+        key: 'tugas',
+        label: 'Ada Tugas',
+        value: operationalSummary.denganTugas,
+        cls: 'border-teal-200 bg-white text-teal-800',
+        valCls: 'text-teal-900',
+      },
+      {
+        key: 'dinas',
+        label: 'Dinas / Titip',
+        value: operationalSummary.dinas,
+        cls: 'border-sky-200 bg-white text-sky-800',
+        valCls: 'text-sky-900',
+      },
+    ].filter((it) => it.value > 0);
+
+    const hasPiket = uniquePiketTeachers.length > 0;
+    const allNormal = activeOpsItems.length === 0;
+
+    return (
+      <div
+        className={
+          hasPiket
+            ? isExport
+              ? 'grid grid-cols-12 gap-3.5 items-stretch'
+              : 'grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch'
+            : ''
+        }
+      >
+        {hasPiket && (
+          <div
+            className={`${
+              isExport ? 'col-span-7' : 'lg:col-span-7'
+            } rounded-xl border border-teal-200/80 bg-gradient-to-r from-teal-50/90 via-cyan-50/50 to-white px-4 py-3`}
+          >
+            <div className="flex items-center gap-2 mb-2">
+              <Users className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+              <h3 className={`${isExport ? 'text-xs' : 'text-[11px] sm:text-xs'} font-semibold text-teal-900`}>
+                Petugas Guru Piket{' '}
+                <span className="font-normal text-teal-700/80">
+                  (tidak masuk persentase)
+                </span>
+              </h3>
+            </div>
+            <div className="flex flex-wrap gap-2 text-xs">
+              {uniquePiketTeachers.map((p, idx) => (
+                <div
+                  key={idx}
+                  className={`inline-flex ${
+                    isExport ? '' : 'flex-wrap'
+                  } items-center gap-1.5 rounded-lg border border-teal-200/80 bg-white px-2.5 py-1 text-slate-800 ${
+                    isExport ? '' : 'shadow-2xs'
+                  }`}
+                >
+                  <span className="font-semibold">{p.nama}</span>
+                  <span className="text-slate-300">·</span>
+                  <span className="text-[11px] text-slate-500 tabular-nums">{p.range}</span>
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                      p.status === 'Hadir'
+                        ? 'bg-emerald-50 text-emerald-700'
+                        : p.status === 'Belum diisi'
+                        ? 'bg-slate-100 text-slate-500'
+                        : 'bg-amber-50 text-amber-800'
+                    }`}
+                  >
+                    {p.status}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div
+          className={`${
+            hasPiket ? (isExport ? 'col-span-5' : 'lg:col-span-5') : ''
+          } rounded-xl border px-4 py-3 flex flex-col justify-between ${
+            allNormal
+              ? 'border-emerald-200/80 bg-gradient-to-r from-emerald-50/80 to-white'
+              : 'border-slate-200 bg-slate-50/80'
+          }`}
+        >
+          <div className="flex items-center gap-2 mb-2">
+            {allNormal ? (
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+            ) : (
+              <ClipboardCheck className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+            )}
+            <h3
+              className={`${isExport ? 'text-xs' : 'text-[11px] sm:text-xs'} font-semibold ${
+                allNormal ? 'text-emerald-900' : 'text-slate-800'
+              }`}
+            >
+              Penanganan Jam
+            </h3>
+          </div>
+
+          {allNormal ? (
+            <p className="text-xs text-emerald-800/90 leading-snug">
+              Semua jam berjalan normal tanpa pengganti atau dinas.
+            </p>
+          ) : (
+            <div className="flex flex-wrap gap-2 text-xs">
+              {activeOpsItems.map((it) => (
+                <div
+                  key={it.key}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 ${it.cls}`}
+                >
+                  <span>{it.label}:</span>
+                  <strong className={`font-mono tabular-nums ${it.valCls}`}>
+                    {it.value} jam
+                  </strong>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     );
@@ -953,9 +1162,10 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                 onClick={openWaModal}
                 title={isExportDisabled ? 'Isi absensi terlebih dahulu untuk mengirim WA' : 'Kirim ke WhatsApp'}
                 aria-label="Kirim ke WhatsApp"
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-teal-700 px-3 sm:px-4 py-2 text-xs sm:text-sm font-medium text-white hover:bg-teal-800 disabled:opacity-50 disabled:cursor-not-allowed min-h-[40px] sm:min-h-[44px] min-w-[42px] whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-1.5 sm:gap-2 rounded-xl bg-teal-700 px-3 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-50 disabled:cursor-not-allowed min-h-[40px] sm:min-h-[44px] whitespace-nowrap"
               >
                 <MessageSquareShare className="w-4 h-4 shrink-0" />
+                <span className="sm:hidden">Kirim WA</span>
                 <span className="hidden sm:inline">Kirim ke WhatsApp</span>
               </button>
             )}
@@ -1050,83 +1260,17 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
               <div className="p-4 sm:p-7 space-y-5 sm:space-y-6">
                 {/* Daily 3-Card Visual Chart Strip */}
                 {chartDataUrl && (
-                  <div className="space-y-2.5">
-                    <div className="overflow-x-auto">
-                      <img
-                        src={chartDataUrl}
-                        alt="Ringkasan Visual Berita Acara Harian"
-                        className="w-full min-w-[680px] sm:min-w-0 h-auto block rounded-xl"
-                      />
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 text-[11px] sm:text-xs">
-                      <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-slate-700">
-                        Jam tanpa guru:
-                        <strong className="font-mono tabular-nums text-slate-900">
-                          {operationalSummary.jamKosong === 0 ? '-' : operationalSummary.jamKosong}
-                        </strong>
-                      </span>
-                      <span className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200/80 bg-indigo-50/70 px-2.5 py-1 text-indigo-800">
-                        Jam digantikan:
-                        <strong className="font-mono tabular-nums">
-                          {operationalSummary.digantikan === 0 ? '-' : operationalSummary.digantikan}
-                        </strong>
-                      </span>
-                      <span className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200/80 bg-teal-50/70 px-2.5 py-1 text-teal-800">
-                        Tugas diberikan:
-                        <strong className="font-mono tabular-nums">
-                          {operationalSummary.denganTugas === 0 ? '-' : operationalSummary.denganTugas}
-                        </strong>
-                      </span>
-                      <span
-                        title="Jam guru cuti yang sudah dialihkan ke guru pengganti (tidak dihitung ganda dalam persentase kehadiran)."
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-violet-200/90 bg-violet-50/80 px-2.5 py-1 text-violet-800"
-                      >
-                        Alih Cuti:
-                        <strong className="font-mono tabular-nums">
-                          {operationalSummary.alihCuti === 0 ? '-' : `${operationalSummary.alihCuti} jam`}
-                        </strong>
-                      </span>
-                    </div>
+                  <div className="overflow-x-auto">
+                    <img
+                      src={chartDataUrl}
+                      alt="Ringkasan Visual Berita Acara Harian"
+                      className="w-full min-w-[680px] sm:min-w-0 h-auto block rounded-xl"
+                    />
                   </div>
                 )}
 
-                {/* Guru Piket */}
-                {uniquePiketTeachers.length > 0 && (
-                  <div className="rounded-xl border border-teal-200/80 bg-gradient-to-r from-teal-50/90 via-cyan-50/50 to-white px-4 py-3">
-                    <div className="flex items-center gap-2 mb-2">
-                      <Users className="w-3.5 h-3.5 text-teal-700 shrink-0" />
-                      <h3 className="text-[11px] sm:text-xs font-semibold text-teal-900">
-                        Petugas Guru Piket{' '}
-                        <span className="font-normal text-teal-700/80">
-                          (tidak masuk persentase)
-                        </span>
-                      </h3>
-                    </div>
-                    <div className="flex flex-wrap gap-2 text-xs">
-                      {uniquePiketTeachers.map((p, idx) => (
-                        <div
-                          key={idx}
-                          className="inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-teal-200/80 bg-white px-2.5 py-1 text-slate-800 shadow-2xs"
-                        >
-                          <span className="font-semibold">{p.nama}</span>
-                          <span className="text-slate-300">·</span>
-                          <span className="text-[11px] text-slate-500 tabular-nums">{p.range}</span>
-                          <span
-                            className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                              p.status === 'Hadir'
-                                ? 'bg-emerald-50 text-emerald-700'
-                                : p.status === 'Belum diisi'
-                                ? 'bg-slate-100 text-slate-500'
-                                : 'bg-amber-50 text-amber-800'
-                            }`}
-                          >
-                            {p.status}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
+                {/* Guru Piket & Penanganan Jam (Opsi C) */}
+                {renderPiketAndOpsRow(false)}
 
                 {filteredSlots.length === 0 ? (
                   slotFilter === 'absent_or_empty' ? (
@@ -1207,7 +1351,8 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                                     const reasonText = renderKeteranganReason(row);
                                     const showExtraLine =
                                       reasonText !== '—' ||
-                                      Boolean(row.tugas || row.pengganti_guru_nama);
+                                      Boolean(row.tugas || row.pengganti_guru_nama) ||
+                                      (isAbsent && row.tugas === 'Tidak');
                                     const jamLabel =
                                       row.jamStart === row.jamEnd
                                         ? String(row.jamStart)
@@ -1260,10 +1405,10 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                                                 {reasonText}
                                               </div>
                                             )}
-                                            {(row.tugas || row.pengganti_guru_nama) && (
+                                            {(row.tugas || row.pengganti_guru_nama || (isAbsent && row.tugas === 'Tidak')) && (
                                               <div className="text-slate-700">
                                                 {row.tugas ? `Tugas: ${row.tugas}` : ''}
-                                                {row.tugas && row.pengganti_guru_nama ? ' · ' : ''}
+                                                {row.tugas && (row.pengganti_guru_nama || (isAbsent && row.tugas === 'Tidak')) ? ' · ' : ''}
                                                 {row.pengganti_guru_nama ? (
                                                   <>
                                                     Pengganti:{' '}
@@ -1271,6 +1416,10 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                                                       {row.pengganti_guru_nama}
                                                     </span>
                                                   </>
+                                                ) : isAbsent && row.tugas === 'Tidak' ? (
+                                                  <span className="italic text-slate-400">
+                                                    Tanpa pengganti
+                                                  </span>
                                                 ) : null}
                                               </div>
                                             )}
@@ -1345,7 +1494,7 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                                               {row.tugas || '—'}
                                             </td>
                                             <td className="py-1.5 px-2 text-slate-800 align-top">
-                                              {row.pengganti_guru_nama || '—'}
+                                              {renderPenggantiCell(row)}
                                             </td>
                                           </tr>
                                         );
@@ -1382,6 +1531,7 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                             const showExtraLine =
                               isAbsent ||
                               isEmptySlot ||
+                              reasonText !== '—' ||
                               Boolean(row.pengganti_guru_nama || row.tugas);
                             const jamLabel =
                               row.jamStart === row.jamEnd
@@ -1435,10 +1585,10 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                                         {reasonText}
                                       </div>
                                     )}
-                                    {(row.tugas || row.pengganti_guru_nama) && (
+                                    {(row.tugas || row.pengganti_guru_nama || (isAbsent && row.tugas === 'Tidak')) && (
                                       <div className="text-slate-700">
                                         {row.tugas ? `Tugas: ${row.tugas}` : ''}
-                                        {row.tugas && row.pengganti_guru_nama ? ' · ' : ''}
+                                        {row.tugas && (row.pengganti_guru_nama || (isAbsent && row.tugas === 'Tidak')) ? ' · ' : ''}
                                         {row.pengganti_guru_nama ? (
                                           <>
                                             Pengganti:{' '}
@@ -1446,6 +1596,10 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                                               {row.pengganti_guru_nama}
                                             </span>
                                           </>
+                                        ) : isAbsent && row.tugas === 'Tidak' ? (
+                                          <span className="italic text-slate-400">
+                                            Tanpa pengganti
+                                          </span>
                                         ) : null}
                                       </div>
                                     )}
@@ -1522,7 +1676,7 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                                       {row.tugas || '—'}
                                     </td>
                                     <td className="py-1.5 px-2.5 text-slate-800 align-top">
-                                      {row.pengganti_guru_nama || '—'}
+                                      {renderPenggantiCell(row)}
                                     </td>
                                   </tr>
                                 );
@@ -1582,77 +1736,14 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
               ) : (
                 <div className="p-7 space-y-5">
                   {chartDataUrl && (
-                    <div className="space-y-2.5">
-                      <img
-                        src={chartDataUrl}
-                        alt="Ringkasan Visual Berita Acara Harian"
-                        className="w-full h-auto block rounded-xl"
-                      />
-                      <div className="flex items-center gap-2 text-xs">
-                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1 text-slate-700">
-                          Jam tanpa guru:
-                          <strong className="font-mono tabular-nums text-slate-900">
-                            {operationalSummary.jamKosong === 0 ? '-' : operationalSummary.jamKosong}
-                          </strong>
-                        </span>
-                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1 text-indigo-800">
-                          Jam digantikan:
-                          <strong className="font-mono tabular-nums">
-                            {operationalSummary.digantikan === 0 ? '-' : operationalSummary.digantikan}
-                          </strong>
-                        </span>
-                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 py-1 text-teal-800">
-                          Tugas diberikan:
-                          <strong className="font-mono tabular-nums">
-                            {operationalSummary.denganTugas === 0 ? '-' : operationalSummary.denganTugas}
-                          </strong>
-                        </span>
-                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-3 py-1 text-violet-800">
-                          Alih Cuti:
-                          <strong className="font-mono tabular-nums">
-                            {operationalSummary.alihCuti === 0 ? '-' : `${operationalSummary.alihCuti} jam`}
-                          </strong>
-                        </span>
-                      </div>
-                    </div>
+                    <img
+                      src={chartDataUrl}
+                      alt="Ringkasan Visual Berita Acara Harian"
+                      className="w-full h-auto block rounded-xl"
+                    />
                   )}
 
-                  {uniquePiketTeachers.length > 0 && (
-                    <div className="rounded-xl border border-teal-200/80 bg-gradient-to-r from-teal-50 via-cyan-50/50 to-white px-4 py-3">
-                      <div className="flex items-center gap-2 mb-2">
-                        <Users className="w-3.5 h-3.5 text-teal-700 shrink-0" />
-                        <h3 className="text-xs font-semibold text-teal-900">
-                          Petugas Guru Piket{' '}
-                          <span className="font-normal text-teal-700/80">
-                            (tidak masuk persentase)
-                          </span>
-                        </h3>
-                      </div>
-                      <div className="flex flex-wrap gap-2 text-xs">
-                        {uniquePiketTeachers.map((p, idx) => (
-                          <div
-                            key={idx}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-white px-2.5 py-1 text-slate-800"
-                          >
-                            <span className="font-semibold">{p.nama}</span>
-                            <span className="text-slate-300">·</span>
-                            <span className="text-[11px] text-slate-500 tabular-nums">{p.range}</span>
-                            <span
-                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                                p.status === 'Hadir'
-                                  ? 'bg-emerald-50 text-emerald-700'
-                                  : p.status === 'Belum diisi'
-                                  ? 'bg-slate-100 text-slate-500'
-                                  : 'bg-amber-50 text-amber-800'
-                              }`}
-                            >
-                              {p.status}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
+                  {renderPiketAndOpsRow(true)}
 
                   {regulerClassGroups.length > 0 && (
                     <div className="space-y-3">
@@ -1751,7 +1842,7 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                                           {row.tugas || '—'}
                                         </td>
                                         <td className="py-1.5 px-1.5 text-slate-800 align-top">
-                                          {row.pengganti_guru_nama || '—'}
+                                          {renderPenggantiCell(row)}
                                         </td>
                                       </tr>
                                     );
@@ -1837,7 +1928,7 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
                                   {row.tugas || '—'}
                                 </td>
                                 <td className="py-1.5 px-2.5 text-slate-800 align-top">
-                                  {row.pengganti_guru_nama || '—'}
+                                  {renderPenggantiCell(row)}
                                 </td>
                               </tr>
                             );
@@ -1865,8 +1956,9 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
               </h3>
               <button
                 type="button"
-                onClick={() => setWahaOpen(false)}
-                className="p-2 text-slate-400 hover:text-slate-700 rounded-lg min-h-[40px] min-w-[40px] flex items-center justify-center"
+                disabled={sendingWa}
+                onClick={() => !sendingWaRef.current && setWahaOpen(false)}
+                className="p-2 text-slate-400 hover:text-slate-700 disabled:opacity-40 rounded-lg min-h-[40px] min-w-[40px] flex items-center justify-center"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1915,17 +2007,22 @@ export const BeritaAcaraView: React.FC<BeritaAcaraViewProps> = ({
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setWahaOpen(false)}
-                  className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 min-h-[44px]"
+                  disabled={sendingWa}
+                  onClick={() => !sendingWaRef.current && setWahaOpen(false)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 min-h-[44px]"
                 >
                   Tutup
                 </button>
                 <button
                   type="submit"
                   disabled={sendingWa || !selectedGroupId}
-                  className="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-5 py-2 text-sm font-medium text-white hover:bg-teal-800 disabled:opacity-50 min-h-[44px]"
+                  className="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-5 py-2 text-sm font-medium text-white hover:bg-teal-800 disabled:opacity-60 disabled:cursor-not-allowed min-h-[44px]"
                 >
-                  <Send className="w-4 h-4" />
+                  {sendingWa ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Send className="w-4 h-4" />
+                  )}
                   {sendingWa ? 'Mengirim...' : 'Kirim Sekarang'}
                 </button>
               </div>

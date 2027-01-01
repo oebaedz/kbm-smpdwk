@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   Check,
   Copy,
   ExternalLink,
+  Loader2,
   RefreshCw,
   Send,
   ShieldCheck,
@@ -71,6 +72,7 @@ export const AjukanPengesahanModal: React.FC<AjukanPengesahanModalProps> = ({
   const [checking, setChecking] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [wahaNote, setWahaNote] = useState<string | null>(null);
+  const submittingRef = useRef(false);
 
   useEffect(() => {
     if (open && activeApproval?.code && !lookupCode) {
@@ -116,7 +118,7 @@ export const AjukanPengesahanModal: React.FC<AjukanPengesahanModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting || summaries.length === 0) return;
+    if (submittingRef.current || submitting || summaries.length === 0) return;
 
     const normalizedPhone = normalizeWaPhone(waNumber);
     if (normalizedPhone && normalizedPhone.length < 10) {
@@ -124,6 +126,7 @@ export const AjukanPengesahanModal: React.FC<AjukanPengesahanModalProps> = ({
       return;
     }
 
+    submittingRef.current = true;
     setSubmitting(true);
     setWahaNote(null);
     try {
@@ -232,6 +235,7 @@ export const AjukanPengesahanModal: React.FC<AjukanPengesahanModalProps> = ({
     } catch (err) {
       toastError(err instanceof Error ? err.message : 'Gagal mengajukan pengesahan.');
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -377,9 +381,13 @@ export const AjukanPengesahanModal: React.FC<AjukanPengesahanModalProps> = ({
             <button
               type="submit"
               disabled={submitting || summaries.length === 0}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-50 min-h-[44px]"
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-60 disabled:cursor-not-allowed min-h-[44px]"
             >
-              <Send className="w-4 h-4" />
+              {submitting ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Send className="w-4 h-4" />
+              )}
               {submitting ? 'Memproses...' : 'Ajukan Pengesahan & Kirim WAHA'}
             </button>
           </form>
