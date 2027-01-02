@@ -103,6 +103,59 @@ function roundRect(
  * - Struktur Gambar 1: banner judul besar "JADWAL HARI XXXX" + blok 2 kelas per baris + kolom Jam | Pukul
  * - Gaya sel Gambar 2: Mapel tebal di atas, nama guru lengkap di bawah, berwarna per guru!
  */
+export function extractScheduledSlotsForDay(
+  matrix: EffectiveScheduleMatrix,
+  hari: number
+): Array<{ guru_id: number; kelas_id: number }> {
+  const slots: Array<{ guru_id: number; kelas_id: number }> = [];
+  const prefix = `${hari}|`;
+  for (const [key, row] of matrix.effectiveRowsByKey.entries()) {
+    if (key.startsWith(prefix) && row.guru_id && row.kelas_id) {
+      slots.push({ guru_id: row.guru_id, kelas_id: row.kelas_id });
+    }
+  }
+  return slots;
+}
+
+/**
+ * Menyaring daftar pengalihan cuti agar hanya menampilkan aturan yang
+ * benar-benar terpakai oleh jadwal guru pada hari tersebut (dengan prioritas
+ * override per kelas di atas aturan default).
+ */
+export function filterActiveCutiForDay(params: {
+  cutiList: CutiPengalihanRow[];
+  targetDate: string;
+  scheduledSlots: Array<{ guru_id: number; kelas_id: number }>;
+}): CutiPengalihanRow[] {
+  const { cutiList, targetDate, scheduledSlots } = params;
+  if (!targetDate || cutiList.length === 0 || scheduledSlots.length === 0) return [];
+
+  const active = cutiList.filter(
+    (c) => c.tanggal_mulai <= targetDate && c.tanggal_selesai >= targetDate
+  );
+  if (active.length === 0) return [];
+
+  const defaultByGuru = new Map<number, CutiPengalihanRow>();
+  const overrideByGuruKelas = new Map<string, CutiPengalihanRow>();
+  for (const c of active) {
+    if (c.kelas_id && c.kelas_id > 0) {
+      overrideByGuruKelas.set(`${c.guru_cuti_id}|${c.kelas_id}`, c);
+    } else {
+      defaultByGuru.set(c.guru_cuti_id, c);
+    }
+  }
+
+  const matchedRules = new Set<CutiPengalihanRow>();
+  for (const slot of scheduledSlots) {
+    const matched =
+      overrideByGuruKelas.get(`${slot.guru_id}|${slot.kelas_id}`) ??
+      defaultByGuru.get(slot.guru_id);
+    if (matched) matchedRules.add(matched);
+  }
+
+  return active.filter((c) => matchedRules.has(c));
+}
+
 export function renderDailyScheduleImageDataUrl(
   params: RenderDailyScheduleImageParams
 ): string {
@@ -121,7 +174,7 @@ export function renderDailyScheduleImageDataUrl(
   const classes = matrix.regulerClasses;
   const maxJam = matrix.maxJam;
 
-  // Map guru cuti aktif pada targetDate (default & override khusus kelas)
+  // Map guru cuti aktif pada targetDate yang benar-benar memiliki jadwal hari ini
   const activeCutiDefault = new Map<
     number,
     { penggantiNama: string; cutiNama: string; kelasNama?: string }
@@ -136,20 +189,23 @@ export function renderDailyScheduleImageDataUrl(
     kelasNama?: string;
   }> = [];
   if (targetDate) {
-    for (const c of cutiList) {
-      if (c.tanggal_mulai <= targetDate && c.tanggal_selesai >= targetDate) {
-        const entry = {
-          penggantiNama: c.pengganti_guru_nama || 'Pengganti',
-          cutiNama: c.guru_cuti_nama || 'Guru',
-          kelasNama: c.kelas_id && c.kelas_nama ? c.kelas_nama : undefined,
-        };
-        if (c.kelas_id && c.kelas_id > 0) {
-          activeCutiByClass.set(`${c.guru_cuti_id}|${c.kelas_id}`, entry);
-        } else {
-          activeCutiDefault.set(c.guru_cuti_id, entry);
-        }
-        activeCutiEntries.push(entry);
+    const matchedCuti = filterActiveCutiForDay({
+      cutiList,
+      targetDate,
+      scheduledSlots: extractScheduledSlotsForDay(matrix, hari),
+    });
+    for (const c of matchedCuti) {
+      const entry = {
+        penggantiNama: c.pengganti_guru_nama || 'Pengganti',
+        cutiNama: c.guru_cuti_nama || 'Guru',
+        kelasNama: c.kelas_id && c.kelas_nama ? c.kelas_nama : undefined,
+      };
+      if (c.kelas_id && c.kelas_id > 0) {
+        activeCutiByClass.set(`${c.guru_cuti_id}|${c.kelas_id}`, entry);
+      } else {
+        activeCutiDefault.set(c.guru_cuti_id, entry);
       }
+      activeCutiEntries.push(entry);
     }
   }
   const resolveActiveCuti = (guruId: number | null | undefined, kelasId: number) => {

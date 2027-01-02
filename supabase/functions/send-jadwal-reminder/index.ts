@@ -288,12 +288,12 @@ Deno.serve(async (req) => {
       .sort((a, b) => a.nama.localeCompare(b.nama, 'id'))
       .map((p) => `• ${p.nama} (Jam ${formatJamRanges(p.jams)})`);
 
-    // Ambil info guru cuti & pengganti aktif pada targetDate (bila tabel ada)
+    // Ambil info guru cuti & pengganti aktif pada targetDate (hanya yang punya jadwal di hari tsb)
     let cutiLines: string[] = [];
     let { data: cutiRows, error: cutiErr } = await admin
       .from('kbm_cuti_pengalihan')
       .select(
-        'keterangan, kelas_id, kelas:kbm_kelas(nama), guru_cuti:kbm_guru!kbm_cuti_pengalihan_guru_cuti_id_fkey(nama), pengganti:kbm_guru!kbm_cuti_pengalihan_pengganti_guru_id_fkey(nama)'
+        'id, guru_cuti_id, keterangan, kelas_id, kelas:kbm_kelas(nama), guru_cuti:kbm_guru!kbm_cuti_pengalihan_guru_cuti_id_fkey(nama), pengganti:kbm_guru!kbm_cuti_pengalihan_pengganti_guru_id_fkey(nama)'
       )
       .lte('tanggal_mulai', targetDate)
       .gte('tanggal_selesai', targetDate);
@@ -302,7 +302,7 @@ Deno.serve(async (req) => {
       const retry = await admin
         .from('kbm_cuti_pengalihan')
         .select(
-          'keterangan, guru_cuti:kbm_guru!kbm_cuti_pengalihan_guru_cuti_id_fkey(nama), pengganti:kbm_guru!kbm_cuti_pengalihan_pengganti_guru_id_fkey(nama)'
+          'id, guru_cuti_id, keterangan, guru_cuti:kbm_guru!kbm_cuti_pengalihan_guru_cuti_id_fkey(nama), pengganti:kbm_guru!kbm_cuti_pengalihan_pengganti_guru_id_fkey(nama)'
         )
         .lte('tanggal_mulai', targetDate)
         .gte('tanggal_selesai', targetDate);
@@ -310,7 +310,75 @@ Deno.serve(async (req) => {
     }
 
     if (Array.isArray(cutiRows) && cutiRows.length > 0) {
-      cutiLines = cutiRows.flatMap((c) => {
+      // Resolusi jadwal efektif pada targetDate untuk memastikan guru cuti benar-benar mengajar hari itu
+      const { data: jadwalRows } = await admin
+        .from('kbm_jadwal')
+        .select('id, kelas_id, jam, hari, guru_id, berlaku_mulai, kbm_kelas!inner(aktif, jenis)')
+        .in('hari', [dow, -1])
+        .lte('berlaku_mulai', targetDate)
+        .eq('kbm_kelas.aktif', true)
+        .neq('kbm_kelas.jenis', 'piket');
+
+      type EffectiveSlot = {
+        id: number;
+        kelas_id: number;
+        jam: number;
+        hari: number;
+        guru_id: number;
+        berlaku_mulai: string;
+      };
+      const bestSlotByKelasJam = new Map<string, EffectiveSlot>();
+      for (const jr of (jadwalRows || []) as Array<Record<string, unknown>>) {
+        const kelasId = Number(jr.kelas_id);
+        const jam = Number(jr.jam);
+        const hariVal = Number(jr.hari);
+        const guruId = Number(jr.guru_id);
+        const rowId = Number(jr.id);
+        const berlaku = String(jr.berlaku_mulai || '');
+        if (!kelasId || !jam || !guruId) continue;
+
+        const key = `${kelasId}|${jam}`;
+        const prev = bestSlotByKelasJam.get(key);
+        const isBetter =
+          !prev ||
+          (hariVal === dow && prev.hari !== dow) ||
+          (hariVal === prev.hari && berlaku > prev.berlaku_mulai) ||
+          (hariVal === prev.hari && berlaku === prev.berlaku_mulai && rowId > prev.id);
+        if (isBetter) {
+          bestSlotByKelasJam.set(key, {
+            id: rowId,
+            kelas_id: kelasId,
+            jam,
+            hari: hariVal,
+            guru_id: guruId,
+            berlaku_mulai: berlaku,
+          });
+        }
+      }
+
+      const defaultRuleByGuru = new Map<number, (typeof cutiRows)[number]>();
+      const overrideRuleByGuruKelas = new Map<string, (typeof cutiRows)[number]>();
+      for (const c of cutiRows) {
+        const guruCutiId = Number((c as { guru_cuti_id?: number }).guru_cuti_id);
+        const kelasId = (c as { kelas_id?: number | null }).kelas_id;
+        if (!guruCutiId) continue;
+        if (kelasId && Number(kelasId) > 0) {
+          overrideRuleByGuruKelas.set(`${guruCutiId}|${Number(kelasId)}`, c);
+        } else {
+          defaultRuleByGuru.set(guruCutiId, c);
+        }
+      }
+
+      const matchedRules = new Set<(typeof cutiRows)[number]>();
+      for (const slot of bestSlotByKelasJam.values()) {
+        const matched =
+          overrideRuleByGuruKelas.get(`${slot.guru_id}|${slot.kelas_id}`) ??
+          defaultRuleByGuru.get(slot.guru_id);
+        if (matched) matchedRules.add(matched);
+      }
+
+      const effectiveCutiRows = cutiRows.filter((c) => matchedRules.has(c));
+      cutiLines = effectiveCutiRows.flatMap((c) => {
         const gc = c.guru_cuti as { nama?: string } | null;
         const gp = c.pengganti as { nama?: string } | null;
         const kl = (c as { kelas?: { nama?: string } | null }).kelas;

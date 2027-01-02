@@ -24,6 +24,8 @@ import {
   buildDailyReminderCaption,
   dataUrlToBlob,
   DEFAULT_REMINDER_CAPTION_TEMPLATE,
+  extractScheduledSlotsForDay,
+  filterActiveCutiForDay,
   loadLogoImage,
   REMINDER_CAPTION_PLACEHOLDERS,
   renderDailyScheduleImageDataUrl,
@@ -253,6 +255,15 @@ export const JadwalReminderView: React.FC<JadwalReminderViewProps> = ({
     [meta, effectiveJam.jamList]
   );
 
+  const activeCutiOnDate = useMemo(() => {
+    if (!useSpecificDate || activeHari === 5) return [];
+    return filterActiveCutiForDay({
+      cutiList,
+      targetDate,
+      scheduledSlots: extractScheduledSlotsForDay(matrix, activeHari),
+    });
+  }, [useSpecificDate, cutiList, targetDate, matrix, activeHari]);
+
   const previewDataUrl = useMemo(() => {
     if (activeHari === 5 || matrix.regulerClasses.length === 0) return '';
     return renderDailyScheduleImageDataUrl({
@@ -262,10 +273,10 @@ export const JadwalReminderView: React.FC<JadwalReminderViewProps> = ({
       schoolProfile,
       logoImage,
       targetDate: useSpecificDate ? targetDate : undefined,
-      cutiList: useSpecificDate ? cutiList : [],
+      cutiList: useSpecificDate ? activeCutiOnDate : [],
       showP2atqTeachers: false,
     });
-  }, [activeHari, matrix, effectiveMeta, schoolProfile, logoImage, useSpecificDate, targetDate, cutiList]);
+  }, [activeHari, matrix, effectiveMeta, schoolProfile, logoImage, useSpecificDate, targetDate, activeCutiOnDate]);
 
   const piketSummary = useMemo(
     () => matrix.piketByDay.find((p) => p.hari === activeHari),
@@ -298,7 +309,7 @@ export const JadwalReminderView: React.FC<JadwalReminderViewProps> = ({
         targetDate: useSpecificDate ? targetDate : undefined,
         piketItems: piketSummary?.items,
         piketText: piketSummary?.displayText || '',
-        cutiList: useSpecificDate ? cutiList : [],
+        cutiList: useSpecificDate ? activeCutiOnDate : [],
         labelWaktu: captionLabelWaktu,
         schoolName: schoolProfile.nama_sekolah,
         template: settings.caption_template,
@@ -309,18 +320,13 @@ export const JadwalReminderView: React.FC<JadwalReminderViewProps> = ({
       useSpecificDate,
       targetDate,
       piketSummary,
-      cutiList,
+      activeCutiOnDate,
       captionLabelWaktu,
       schoolProfile.nama_sekolah,
       settings.caption_template,
       jamInfoText,
     ]
   );
-
-  const activeCutiOnDate = useMemo(() => {
-    if (!useSpecificDate) return [];
-    return cutiList.filter((c) => c.tanggal_mulai <= targetDate && c.tanggal_selesai >= targetDate);
-  }, [useSpecificDate, cutiList, targetDate]);
 
   const handleSelectDate = (nextDate: string) => {
     if (!nextDate) return;

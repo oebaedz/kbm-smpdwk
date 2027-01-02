@@ -19,9 +19,22 @@ const USERNAME_DOMAIN = (
   .trim()
   .toLowerCase();
 
+function normalizeOrigin(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .replace(/^['"]|['"]$/g, '')
+    .replace(/\/+$/, '');
+  if (!cleaned) return '';
+  try {
+    return new URL(cleaned).origin.toLowerCase();
+  } catch {
+    return cleaned.toLowerCase();
+  }
+}
+
 const ALLOWED_ORIGINS = (Deno.env.get('ALLOWED_ORIGINS') || '')
   .split(',')
-  .map((s) => s.trim())
+  .map(normalizeOrigin)
   .filter(Boolean);
 
 const USERNAME_RE = /^[a-z0-9._-]{3,32}$/;
@@ -30,7 +43,8 @@ const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function getCorsHeaders(req: Request): Record<string, string> {
-  const origin = req.headers.get('Origin') || '';
+  const origin = (req.headers.get('Origin') || '').trim();
+  const normalizedOrigin = normalizeOrigin(origin);
   const headers: Record<string, string> = {
     'Access-Control-Allow-Headers':
       'authorization, x-client-info, apikey, content-type',
@@ -39,7 +53,7 @@ function getCorsHeaders(req: Request): Record<string, string> {
   };
 
   if (ALLOWED_ORIGINS.length > 0) {
-    if (ALLOWED_ORIGINS.includes(origin)) {
+    if (normalizedOrigin && ALLOWED_ORIGINS.includes(normalizedOrigin)) {
       headers['Access-Control-Allow-Origin'] = origin;
     }
     return headers;

@@ -1694,9 +1694,18 @@ async function invokeAdminUsersEdgeFunction(
       }
     }
     const rawMsg = error.message || '';
-    if (!detail && (rawMsg.includes('Failed to send') || rawMsg.includes('404'))) {
+    if (!detail && rawMsg.includes('404')) {
       throw new Error(
         `Edge Function "${ADMIN_USERS_EDGE_FUNCTION}" belum aktif atau belum di-deploy di Supabase.`
+      );
+    }
+    if (!detail && rawMsg.includes('Failed to send')) {
+      const originHint =
+        typeof window !== 'undefined' && window.location?.origin
+          ? ` dari ${window.location.origin}`
+          : '';
+      throw new Error(
+        `Gagal menghubungi Edge Function "${ADMIN_USERS_EDGE_FUNCTION}"${originHint} (kemungkinan diblokir CORS ALLOWED_ORIGINS, koneksi, atau URL Supabase berbeda).`
       );
     }
     throw new Error(detail || rawMsg || fallbackError);
