@@ -335,8 +335,17 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
   const [guruInputMode, setGuruInputMode] = useState<'single' | 'tsv'>('single');
   const [guruTsvText, setGuruTsvText] = useState('');
   const [savingGuruTsv, setSavingGuruTsv] = useState(false);
-  const [newGuru, setNewGuru] = useState({ kode: '', nama: '', nomor_hp: '', warna: '' });
+  const [newGuru, setNewGuru] = useState({
+    kode: '',
+    nama: '',
+    nomor_hp: '',
+    warna: '',
+    warna_teks: '',
+  });
   const [guruHpDrafts, setGuruHpDrafts] = useState<Record<number, string>>({});
+  const [guruWarnaDrafts, setGuruWarnaDrafts] = useState<Record<number, string>>({});
+  const [guruWarnaTeksDrafts, setGuruWarnaTeksDrafts] = useState<Record<number, string>>({});
+  const [savingWarnaIds, setSavingWarnaIds] = useState<Set<number>>(new Set());
 
   const [guruSearch, setGuruSearch] = useState('');
   const [kelasSearch, setKelasSearch] = useState('');
@@ -744,11 +753,51 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
   const kelasReguler = useMemo(() => kelasList.filter((k) => k.jenis === 'reguler'), [kelasList]);
   const guruAktif = useMemo(() => gurus.filter((g) => g.aktif), [gurus]);
 
+  const normalizeHexColorInput = (raw: string): string | null => {
+    const cleaned = raw.trim().replace(/^#/, '');
+    if (/^[0-9a-fA-F]{3}$/.test(cleaned)) {
+      const expanded = cleaned
+        .split('')
+        .map((c) => c + c)
+        .join('');
+      return `#${expanded.toLowerCase()}`;
+    }
+    if (/^[0-9a-fA-F]{6}$/.test(cleaned)) {
+      return `#${cleaned.toLowerCase()}`;
+    }
+    return null;
+  };
+
+  const normalizeWarnaTeksChoice = (raw?: string): '' | '#000000' | '#ffffff' => {
+    const clean = (raw || '').trim().toLowerCase();
+    if (clean === '#000000' || clean === '#0f172a' || clean === 'hitam' || clean === 'black') {
+      return '#000000';
+    }
+    if (clean === '#ffffff' || clean === '#fff' || clean === 'putih' || clean === 'white') {
+      return '#ffffff';
+    }
+    return '';
+  };
+
   const handleAddGuru = async (e: React.FormEvent) => {
     e.preventDefault();
+    let warnaToSave = '';
+    if (newGuru.warna.trim()) {
+      const norm = normalizeHexColorInput(newGuru.warna);
+      if (!norm) {
+        notifyErr(new Error('Format warna hex tidak valid. Gunakan contoh: #bbf7d0'));
+        return;
+      }
+      warnaToSave = norm;
+    }
+    const warnaTeksToSave = normalizeWarnaTeksChoice(newGuru.warna_teks);
     try {
-      await createAdminGuru(user, newGuru);
-      setNewGuru({ kode: '', nama: '', nomor_hp: '', warna: '' });
+      await createAdminGuru(user, {
+        ...newGuru,
+        warna: warnaToSave,
+        warna_teks: warnaTeksToSave,
+      });
+      setNewGuru({ kode: '', nama: '', nomor_hp: '', warna: '', warna_teks: '' });
       await loadAll();
       notifyOk('Guru baru berhasil ditambahkan.');
     } catch (err) {
@@ -756,18 +805,79 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
     }
   };
 
-  const handleUpdateGuruWarna = async (g: Guru, warna: string) => {
+  const handleUpdateGuruWarna = async (
+    g: Guru,
+    rawWarna: string,
+    rawWarnaTeks: string
+  ) => {
+    const trimmed = rawWarna.trim();
+    let normalizedWarna = '';
+    if (trimmed !== '') {
+      const parsed = normalizeHexColorInput(trimmed);
+      if (!parsed) {
+        notifyErr(new Error('Format warna hex tidak valid. Gunakan contoh: #bbf7d0'));
+        return;
+      }
+      normalizedWarna = parsed;
+    }
+    const normalizedTeks = normalizeWarnaTeksChoice(rawWarnaTeks);
+    const savedWarna = (g.warna || '').trim().toLowerCase();
+    const savedTeks = normalizeWarnaTeksChoice(g.warna_teks);
+
+    const patch: { warna?: string; warna_teks?: string } = {};
+    if (normalizedWarna !== savedWarna) patch.warna = normalizedWarna;
+    if (normalizedTeks !== savedTeks) patch.warna_teks = normalizedTeks;
+    if (Object.keys(patch).length === 0) return;
+
+    setSavingWarnaIds((prev) => new Set(prev).add(g.id));
     try {
-      await updateAdminGuru(user, g.id, { warna });
+      await updateAdminGuru(user, g.id, patch);
+      setGuruWarnaDrafts((prev) => {
+        const next = { ...prev };
+        delete next[g.id];
+        return next;
+      });
+      setGuruWarnaTeksDrafts((prev) => {
+        const next = { ...prev };
+        delete next[g.id];
+        return next;
+      });
       await loadAll();
-      notifyOk(
-        warna
-          ? `Warna global ${g.nama} diperbarui.`
-          : `Warna ${g.nama} dikembalikan ke otomatis.`
-      );
+      if (!normalizedWarna && !normalizedTeks) {
+        notifyOk(`Warna ${g.nama} dikembalikan ke otomatis.`);
+      } else {
+        const teksLabel =
+          normalizedTeks === '#000000'
+            ? 'teks hitam'
+            : normalizedTeks === '#ffffff'
+              ? 'teks putih'
+              : 'teks otomatis';
+        notifyOk(
+          `Warna ${g.nama} diperbarui (${normalizedWarna || 'latar otomatis'}, ${teksLabel}).`
+        );
+      }
     } catch (err) {
       notifyErr(err);
+    } finally {
+      setSavingWarnaIds((prev) => {
+        const next = new Set(prev);
+        next.delete(g.id);
+        return next;
+      });
     }
+  };
+
+  const clearGuruWarnaDraft = (guruId: number) => {
+    setGuruWarnaDrafts((prev) => {
+      const next = { ...prev };
+      delete next[guruId];
+      return next;
+    });
+    setGuruWarnaTeksDrafts((prev) => {
+      const next = { ...prev };
+      delete next[guruId];
+      return next;
+    });
   };
 
   const handleSaveGuruTsv = async () => {
@@ -1582,7 +1692,7 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
                     className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm min-h-[40px] sm:min-h-[44px]"
                   />
                 </div>
-                <div className="sm:col-span-2">
+                <div className="sm:col-span-3">
                   <label className="block text-xs font-medium text-slate-600 mb-1">
                     Nomor HP (Privat)
                   </label>
@@ -1594,32 +1704,7 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
                     className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm min-h-[40px] sm:min-h-[44px]"
                   />
                 </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-slate-600 mb-1">
-                    Warna (Opsional)
-                  </label>
-                  <div className="flex items-center gap-1.5 min-h-[40px] sm:min-h-[44px]">
-                    <input
-                      type="color"
-                      aria-label="Pilih warna guru baru"
-                      value={newGuru.warna || '#bbf7d0'}
-                      onChange={(e) => setNewGuru({ ...newGuru, warna: e.target.value })}
-                      className="h-9 w-11 cursor-pointer rounded-lg border border-slate-300 bg-white p-0.5 shrink-0"
-                    />
-                    {newGuru.warna ? (
-                      <button
-                        type="button"
-                        onClick={() => setNewGuru({ ...newGuru, warna: '' })}
-                        className="text-[11px] font-medium text-slate-600 hover:text-rose-700 whitespace-nowrap"
-                      >
-                        Reset
-                      </button>
-                    ) : (
-                      <span className="text-[11px] text-slate-400">Auto</span>
-                    )}
-                  </div>
-                </div>
-                <div className="sm:col-span-2">
+                <div className="sm:col-span-3">
                   <button
                     type="submit"
                     className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2 text-sm font-medium text-white hover:bg-teal-800 min-h-[44px] whitespace-nowrap"
@@ -1627,6 +1712,109 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
                     <Plus className="w-4 h-4" />
                     Tambah
                   </button>
+                </div>
+                <div className="sm:col-span-12 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2">
+                  {(() => {
+                    const previewBg = normalizeHexColorInput(newGuru.warna) || '';
+                    const previewColors = resolveGuruColors({
+                      id: 0,
+                      kode: newGuru.kode.trim().toUpperCase() || 'G25',
+                      warna: previewBg,
+                      warna_teks: newGuru.warna_teks,
+                    });
+                    return (
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] font-medium text-slate-500">Pratinjau:</span>
+                        <span
+                          className="font-mono text-[11px] font-bold rounded-md px-2 py-0.5 border border-black/10"
+                          style={{ backgroundColor: previewColors.bg, color: previewColors.text }}
+                        >
+                          {newGuru.kode.trim().toUpperCase() || 'G25'}
+                        </span>
+                      </div>
+                    );
+                  })()}
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] font-medium text-slate-600">Latar:</span>
+                    <input
+                      type="color"
+                      aria-label="Pilih warna guru baru"
+                      value={normalizeHexColorInput(newGuru.warna) || '#bbf7d0'}
+                      onChange={(e) => setNewGuru({ ...newGuru, warna: e.target.value })}
+                      className="h-8 w-8 cursor-pointer rounded-lg border border-slate-300 bg-white p-0.5 shrink-0"
+                    />
+                    <input
+                      type="text"
+                      aria-label="Kode hex warna guru baru"
+                      placeholder="Auto"
+                      value={newGuru.warna}
+                      onChange={(e) => setNewGuru({ ...newGuru, warna: e.target.value })}
+                      maxLength={7}
+                      className={`w-[86px] rounded-lg border px-2 py-1 font-mono text-xs min-h-[32px] ${
+                        newGuru.warna.trim() && !normalizeHexColorInput(newGuru.warna)
+                          ? 'border-rose-400 bg-rose-50/40 text-rose-800'
+                          : 'border-slate-300 bg-white text-slate-800'
+                      }`}
+                    />
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] font-medium text-slate-600">Font:</span>
+                    <button
+                      type="button"
+                      aria-label="Warna font hitam"
+                      aria-pressed={newGuru.warna_teks === '#000000'}
+                      title="Teks hitam (klik lagi untuk otomatis)"
+                      onClick={() =>
+                        setNewGuru({
+                          ...newGuru,
+                          warna_teks: newGuru.warna_teks === '#000000' ? '' : '#000000',
+                        })
+                      }
+                      className={`h-8 w-8 rounded-lg border bg-white text-xs font-bold text-black transition ${
+                        newGuru.warna_teks === '#000000'
+                          ? 'border-slate-900 ring-2 ring-slate-900/20'
+                          : 'border-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      A
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Warna font putih"
+                      aria-pressed={newGuru.warna_teks === '#ffffff'}
+                      title="Teks putih (klik lagi untuk otomatis)"
+                      onClick={() =>
+                        setNewGuru({
+                          ...newGuru,
+                          warna_teks: newGuru.warna_teks === '#ffffff' ? '' : '#ffffff',
+                        })
+                      }
+                      className={`h-8 w-8 rounded-lg border bg-slate-900 text-xs font-bold text-white transition ${
+                        newGuru.warna_teks === '#ffffff'
+                          ? 'border-teal-600 ring-2 ring-teal-500/30'
+                          : 'border-slate-700 hover:border-slate-500'
+                      }`}
+                    >
+                      A
+                    </button>
+                    <span className="text-[11px] text-slate-500">
+                      {newGuru.warna_teks === '#000000'
+                        ? 'Hitam'
+                        : newGuru.warna_teks === '#ffffff'
+                          ? 'Putih'
+                          : 'Auto'}
+                    </span>
+                  </div>
+                  {(newGuru.warna || newGuru.warna_teks) && (
+                    <button
+                      type="button"
+                      onClick={() => setNewGuru({ ...newGuru, warna: '', warna_teks: '' })}
+                      className="text-[11px] font-medium text-slate-500 hover:text-rose-700 whitespace-nowrap ml-auto"
+                      title="Kembalikan latar dan font ke otomatis"
+                    >
+                      Reset
+                    </button>
+                  )}
                 </div>
               </form>
             ) : (
@@ -1719,7 +1907,31 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
               filteredGurus.map((g, gIdx) => {
                 const draftHp = guruHpDrafts[g.id] ?? (g.nomor_hp || '');
                 const isHpDirty = draftHp !== (g.nomor_hp || '');
-                const guruColor = resolveGuruColors(g, gIdx);
+                const hasWarnaDraft = Object.prototype.hasOwnProperty.call(guruWarnaDrafts, g.id);
+                const hasTeksDraft = Object.prototype.hasOwnProperty.call(guruWarnaTeksDrafts, g.id);
+                const draftWarna = hasWarnaDraft ? guruWarnaDrafts[g.id] : (g.warna || '');
+                const savedWarna = (g.warna || '').trim().toLowerCase();
+                const savedWarnaTeks = normalizeWarnaTeksChoice(g.warna_teks);
+                const draftWarnaTeks = hasTeksDraft
+                  ? normalizeWarnaTeksChoice(guruWarnaTeksDrafts[g.id])
+                  : savedWarnaTeks;
+                const parsedDraftWarna =
+                  draftWarna.trim() === '' ? '' : normalizeHexColorInput(draftWarna);
+                const isDraftWarnaInvalid = draftWarna.trim() !== '' && parsedDraftWarna === null;
+                const isBgDirty =
+                  hasWarnaDraft &&
+                  (draftWarna.trim() === ''
+                    ? savedWarna !== ''
+                    : parsedDraftWarna !== savedWarna);
+                const isTeksDirty = hasTeksDraft && draftWarnaTeks !== savedWarnaTeks;
+                const isWarnaDirty = isBgDirty || isTeksDirty;
+                const isSavingWarna = savingWarnaIds.has(g.id);
+                const previewWarna =
+                  hasWarnaDraft && parsedDraftWarna !== null ? parsedDraftWarna : (g.warna || '');
+                const guruColor = resolveGuruColors(
+                  { ...g, warna: previewWarna, warna_teks: draftWarnaTeks },
+                  gIdx
+                );
                 return (
                   <div
                     key={g.id}
@@ -1734,32 +1946,6 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
                           >
                             {g.kode}
                           </span>
-                          <label
-                            title={
-                              guruColor.isCustom
-                                ? `Warna khusus (${guruColor.bg}) — klik untuk ubah`
-                                : 'Warna otomatis — klik untuk memilih warna tetap'
-                            }
-                            className="inline-flex items-center gap-1 cursor-pointer rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] text-slate-600"
-                          >
-                            <input
-                              type="color"
-                              value={guruColor.bg}
-                              onChange={(e) => handleUpdateGuruWarna(g, e.target.value)}
-                              className="h-3.5 w-4 cursor-pointer border-0 bg-transparent p-0"
-                            />
-                            <span>{guruColor.isCustom ? 'Ubah' : 'Auto'}</span>
-                          </label>
-                          {guruColor.isCustom && (
-                            <button
-                              type="button"
-                              onClick={() => handleUpdateGuruWarna(g, '')}
-                              className="text-[10px] text-slate-400 hover:text-rose-600"
-                              title="Kembalikan ke warna otomatis"
-                            >
-                              Reset
-                            </button>
-                          )}
                           <button
                             type="button"
                             onClick={() => handleToggleGuruAktif(g)}
@@ -1784,6 +1970,109 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
                         ariaLabel={`Hapus guru ${g.nama}`}
                       />
                     </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <input
+                        type="color"
+                        aria-label={`Pilih warna ${g.nama}`}
+                        value={parsedDraftWarna || guruColor.bg}
+                        onChange={(e) =>
+                          setGuruWarnaDrafts((prev) => ({ ...prev, [g.id]: e.target.value }))
+                        }
+                        className="h-9 w-9 cursor-pointer rounded-lg border border-slate-200 bg-white p-0.5 shrink-0"
+                      />
+                      <input
+                        type="text"
+                        aria-label={`Kode hex warna ${g.nama}`}
+                        value={draftWarna}
+                        placeholder="Auto"
+                        maxLength={7}
+                        onChange={(e) =>
+                          setGuruWarnaDrafts((prev) => ({ ...prev, [g.id]: e.target.value }))
+                        }
+                        className={`w-[84px] rounded-lg border px-2 py-1.5 font-mono text-xs min-h-[36px] ${
+                          isDraftWarnaInvalid
+                            ? 'border-rose-400 bg-rose-50/40 text-rose-800'
+                            : 'border-slate-200 bg-white text-slate-800'
+                        }`}
+                      />
+                      <div className="inline-flex items-center gap-1" role="group" aria-label={`Warna font ${g.nama}`}>
+                        <button
+                          type="button"
+                          aria-label={`Font hitam ${g.nama}`}
+                          aria-pressed={draftWarnaTeks === '#000000'}
+                          title="Teks hitam (klik lagi untuk otomatis)"
+                          onClick={() =>
+                            setGuruWarnaTeksDrafts((prev) => ({
+                              ...prev,
+                              [g.id]: draftWarnaTeks === '#000000' ? '' : '#000000',
+                            }))
+                          }
+                          className={`h-9 w-8 rounded-lg border bg-white text-xs font-bold text-black transition ${
+                            draftWarnaTeks === '#000000'
+                              ? 'border-slate-900 ring-2 ring-slate-900/20'
+                              : 'border-slate-200 hover:border-slate-400'
+                          }`}
+                        >
+                          A
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Font putih ${g.nama}`}
+                          aria-pressed={draftWarnaTeks === '#ffffff'}
+                          title="Teks putih (klik lagi untuk otomatis)"
+                          onClick={() =>
+                            setGuruWarnaTeksDrafts((prev) => ({
+                              ...prev,
+                              [g.id]: draftWarnaTeks === '#ffffff' ? '' : '#ffffff',
+                            }))
+                          }
+                          className={`h-9 w-8 rounded-lg border bg-slate-900 text-xs font-bold text-white transition ${
+                            draftWarnaTeks === '#ffffff'
+                              ? 'border-teal-600 ring-2 ring-teal-500/30'
+                              : 'border-slate-700 hover:border-slate-500'
+                          }`}
+                        >
+                          A
+                        </button>
+                      </div>
+                      {isWarnaDirty ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={isDraftWarnaInvalid || isSavingWarna}
+                            onClick={() => handleUpdateGuruWarna(g, draftWarna, draftWarnaTeks)}
+                            className="rounded-lg bg-teal-700 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-teal-800 disabled:opacity-50 min-h-[36px] whitespace-nowrap"
+                          >
+                            {isSavingWarna ? 'Menyimpan...' : 'Simpan'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSavingWarna}
+                            onClick={() => clearGuruWarnaDraft(g.id)}
+                            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50 min-h-[36px] whitespace-nowrap"
+                          >
+                            Batal
+                          </button>
+                        </>
+                      ) : savedWarna || savedWarnaTeks ? (
+                        <button
+                          type="button"
+                          disabled={isSavingWarna}
+                          onClick={() => handleUpdateGuruWarna(g, '', '')}
+                          className="text-[11px] font-medium text-slate-400 hover:text-rose-600 px-1"
+                          title="Kembalikan latar dan font ke otomatis"
+                        >
+                          Reset
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-slate-400">Auto</span>
+                      )}
+                    </div>
+                    {isDraftWarnaInvalid && (
+                      <p className="text-[11px] text-rose-600">
+                        Format hex belum valid (contoh: #bbf7d0).
+                      </p>
+                    )}
                     <div className="flex items-center gap-2">
                       <input
                         type="text"
@@ -1835,7 +2124,32 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
                   filteredGurus.map((g, gIdx) => {
                     const draftHp = guruHpDrafts[g.id] ?? (g.nomor_hp || '');
                     const isHpDirty = draftHp !== (g.nomor_hp || '');
-                    const guruColor = resolveGuruColors(g, gIdx);
+                    const hasWarnaDraft = Object.prototype.hasOwnProperty.call(guruWarnaDrafts, g.id);
+                    const hasTeksDraft = Object.prototype.hasOwnProperty.call(guruWarnaTeksDrafts, g.id);
+                    const draftWarna = hasWarnaDraft ? guruWarnaDrafts[g.id] : (g.warna || '');
+                    const savedWarna = (g.warna || '').trim().toLowerCase();
+                    const savedWarnaTeks = normalizeWarnaTeksChoice(g.warna_teks);
+                    const draftWarnaTeks = hasTeksDraft
+                      ? normalizeWarnaTeksChoice(guruWarnaTeksDrafts[g.id])
+                      : savedWarnaTeks;
+                    const parsedDraftWarna =
+                      draftWarna.trim() === '' ? '' : normalizeHexColorInput(draftWarna);
+                    const isDraftWarnaInvalid =
+                      draftWarna.trim() !== '' && parsedDraftWarna === null;
+                    const isBgDirty =
+                      hasWarnaDraft &&
+                      (draftWarna.trim() === ''
+                        ? savedWarna !== ''
+                        : parsedDraftWarna !== savedWarna);
+                    const isTeksDirty = hasTeksDraft && draftWarnaTeks !== savedWarnaTeks;
+                    const isWarnaDirty = isBgDirty || isTeksDirty;
+                    const isSavingWarna = savingWarnaIds.has(g.id);
+                    const previewWarna =
+                      hasWarnaDraft && parsedDraftWarna !== null ? parsedDraftWarna : (g.warna || '');
+                    const guruColor = resolveGuruColors(
+                      { ...g, warna: previewWarna, warna_teks: draftWarnaTeks },
+                      gIdx
+                    );
                     return (
                       <tr key={g.id}>
                         <td className="py-2 px-3">
@@ -1851,22 +2165,111 @@ export const AdminMasterView: React.FC<AdminMasterViewProps> = ({
                             <input
                               type="color"
                               aria-label={`Warna global ${g.nama}`}
-                              value={guruColor.bg}
-                              onChange={(e) => handleUpdateGuruWarna(g, e.target.value)}
-                              className="h-7 w-9 cursor-pointer rounded-md border border-slate-200 bg-white p-0.5"
+                              value={parsedDraftWarna || guruColor.bg}
+                              onChange={(e) =>
+                                setGuruWarnaDrafts((prev) => ({
+                                  ...prev,
+                                  [g.id]: e.target.value,
+                                }))
+                              }
+                              className="h-7 w-8 cursor-pointer rounded-md border border-slate-200 bg-white p-0.5 shrink-0"
                             />
-                            {guruColor.isCustom ? (
+                            <input
+                              type="text"
+                              aria-label={`Kode hex warna ${g.nama}`}
+                              value={draftWarna}
+                              placeholder="Auto"
+                              maxLength={7}
+                              onChange={(e) =>
+                                setGuruWarnaDrafts((prev) => ({
+                                  ...prev,
+                                  [g.id]: e.target.value,
+                                }))
+                              }
+                              title="Masukkan kode hex (contoh: #bbf7d0) lalu klik Simpan"
+                              className={`w-[74px] rounded-md border px-1.5 py-1 font-mono text-[11px] ${
+                                isDraftWarnaInvalid
+                                  ? 'border-rose-400 bg-rose-50/40 text-rose-800'
+                                  : 'border-slate-200 bg-white text-slate-800'
+                              }`}
+                            />
+                            <div
+                              className="inline-flex items-center gap-1"
+                              role="group"
+                              aria-label={`Warna font ${g.nama}`}
+                            >
                               <button
                                 type="button"
-                                onClick={() => handleUpdateGuruWarna(g, '')}
+                                aria-label={`Font hitam ${g.nama}`}
+                                aria-pressed={draftWarnaTeks === '#000000'}
+                                title="Teks hitam (klik lagi untuk otomatis)"
+                                onClick={() =>
+                                  setGuruWarnaTeksDrafts((prev) => ({
+                                    ...prev,
+                                    [g.id]: draftWarnaTeks === '#000000' ? '' : '#000000',
+                                  }))
+                                }
+                                className={`h-7 w-6 rounded-md border bg-white text-[11px] font-bold text-black transition ${
+                                  draftWarnaTeks === '#000000'
+                                    ? 'border-slate-900 ring-2 ring-slate-900/20'
+                                    : 'border-slate-200 hover:border-slate-400'
+                                }`}
+                              >
+                                A
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Font putih ${g.nama}`}
+                                aria-pressed={draftWarnaTeks === '#ffffff'}
+                                title="Teks putih (klik lagi untuk otomatis)"
+                                onClick={() =>
+                                  setGuruWarnaTeksDrafts((prev) => ({
+                                    ...prev,
+                                    [g.id]: draftWarnaTeks === '#ffffff' ? '' : '#ffffff',
+                                  }))
+                                }
+                                className={`h-7 w-6 rounded-md border bg-slate-900 text-[11px] font-bold text-white transition ${
+                                  draftWarnaTeks === '#ffffff'
+                                    ? 'border-teal-600 ring-2 ring-teal-500/30'
+                                    : 'border-slate-700 hover:border-slate-500'
+                                }`}
+                              >
+                                A
+                              </button>
+                            </div>
+                            {isWarnaDirty ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={isDraftWarnaInvalid || isSavingWarna}
+                                  onClick={() =>
+                                    handleUpdateGuruWarna(g, draftWarna, draftWarnaTeks)
+                                  }
+                                  className="rounded-md bg-teal-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-teal-800 disabled:opacity-50 whitespace-nowrap"
+                                >
+                                  {isSavingWarna ? '...' : 'Simpan'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isSavingWarna}
+                                  onClick={() => clearGuruWarnaDraft(g.id)}
+                                  className="text-[11px] text-slate-400 hover:text-slate-700"
+                                  title="Batalkan perubahan warna"
+                                >
+                                  Batal
+                                </button>
+                              </>
+                            ) : savedWarna || savedWarnaTeks ? (
+                              <button
+                                type="button"
+                                disabled={isSavingWarna}
+                                onClick={() => handleUpdateGuruWarna(g, '', '')}
                                 className="text-[11px] text-slate-400 hover:text-rose-600"
-                                title="Kembalikan ke warna otomatis"
+                                title="Kembalikan latar dan font ke otomatis"
                               >
                                 Reset
                               </button>
-                            ) : (
-                              <span className="text-[11px] text-slate-400">Auto</span>
-                            )}
+                            ) : null}
                           </div>
                         </td>
                         <td className="py-2 px-3 font-medium text-slate-900">{g.nama}</td>

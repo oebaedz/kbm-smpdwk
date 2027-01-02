@@ -182,17 +182,27 @@ function stableHash(str: string): number {
 
 /**
  * Mengembalikan warna global yang melekat pada guru:
- * - Jika `guru.warna` terisi hex valid (#RRGGBB), pakai warna pilihan tersebut + kontras teks otomatis.
+ * - Jika `guru.warna` terisi hex valid (#RRGGBB), pakai warna pilihan tersebut.
  * - Jika belum diisi, pakai warna deterministik dari palet berdasarkan kode/ID guru.
+ * - Jika `guru.warna_teks` terisi hitam (`#000000`) atau putih (`#ffffff`), pakai warna teks tersebut;
+ *   jika kosong, hitung kontras teks otomatis.
  */
 export function resolveGuruColors(
-  guru: Pick<Guru, 'id' | 'kode' | 'warna'> | null | undefined,
+  guru: Pick<Guru, 'id' | 'kode' | 'warna' | 'warna_teks'> | null | undefined,
   fallbackIdx?: number
 ): { bg: string; text: string; isCustom: boolean } {
   const raw = (guru?.warna || '').trim();
+  const rawText = (guru?.warna_teks || '').trim().toLowerCase();
+  const overrideText =
+    rawText === '#000000' || rawText === '#0f172a' || rawText === 'hitam' || rawText === 'black'
+      ? '#000000'
+      : rawText === '#ffffff' || rawText === '#fff' || rawText === 'putih' || rawText === 'white'
+        ? '#ffffff'
+        : '';
+
   if (/^#[0-9a-fA-F]{6}$/.test(raw)) {
     const bg = raw.toLowerCase();
-    return { bg, text: getReadableTextOnHex(bg), isCustom: true };
+    return { bg, text: overrideText || getReadableTextOnHex(bg), isCustom: true };
   }
   const seed =
     fallbackIdx !== undefined
@@ -201,7 +211,7 @@ export function resolveGuruColors(
         ? stableHash(guru.kode || String(guru.id))
         : 0;
   const c = getGuruColor(seed);
-  return { bg: c.bg, text: c.text, isCustom: false };
+  return { bg: c.bg, text: overrideText || c.text, isCustom: Boolean(overrideText) };
 }
 
 export function getMapelColor(numIdx: number): { bg: string; text: string } {

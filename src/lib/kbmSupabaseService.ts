@@ -234,9 +234,18 @@ export async function signOutUser(): Promise<void> {
 export async function fetchPublicGuru(): Promise<Guru[]> {
   let { data, error } = await supabase
     .from('kbm_guru_publik')
-    .select('id, kode, nama, aktif, warna')
+    .select('id, kode, nama, aktif, warna, warna_teks')
     .order('aktif', { ascending: false })
     .order('nama', { ascending: true });
+  if (error && (error.message || '').toLowerCase().includes('warna_teks')) {
+    const retry = await supabase
+      .from('kbm_guru_publik')
+      .select('id, kode, nama, aktif, warna')
+      .order('aktif', { ascending: false })
+      .order('nama', { ascending: true });
+    data = retry.data as typeof data;
+    error = retry.error;
+  }
   if (error && (error.message || '').toLowerCase().includes('warna')) {
     const retry = await supabase
       .from('kbm_guru_publik')
@@ -247,7 +256,11 @@ export async function fetchPublicGuru(): Promise<Guru[]> {
     error = retry.error;
   }
   if (error) unwrapError(error, 'Gagal memuat daftar guru.');
-  return ((data || []) as Guru[]).map((g) => ({ ...g, warna: g.warna || '' }));
+  return ((data || []) as Guru[]).map((g) => ({
+    ...g,
+    warna: g.warna || '',
+    warna_teks: normalizeGuruWarnaTeks(g.warna_teks),
+  }));
 }
 
 export async function fetchPublicKelas(): Promise<Kelas[]> {
@@ -758,9 +771,18 @@ async function writeAdminLog(
 export async function fetchAdminGuru(): Promise<Guru[]> {
   let { data, error } = await supabase
     .from('kbm_guru')
-    .select('id, kode, nama, aktif, warna, kbm_guru_privat(nomor_hp)')
+    .select('id, kode, nama, aktif, warna, warna_teks, kbm_guru_privat(nomor_hp)')
     .order('aktif', { ascending: false })
     .order('kode', { ascending: true });
+  if (error && (error.message || '').toLowerCase().includes('warna_teks')) {
+    const retry = await supabase
+      .from('kbm_guru')
+      .select('id, kode, nama, aktif, warna, kbm_guru_privat(nomor_hp)')
+      .order('aktif', { ascending: false })
+      .order('kode', { ascending: true });
+    data = retry.data as typeof data;
+    error = retry.error;
+  }
   if (error && (error.message || '').toLowerCase().includes('warna')) {
     const retry = await supabase
       .from('kbm_guru')
@@ -781,6 +803,9 @@ export async function fetchAdminGuru(): Promise<Guru[]> {
       nama: row.nama as string,
       aktif: Boolean(row.aktif),
       warna: typeof row.warna === 'string' ? row.warna : '',
+      warna_teks: normalizeGuruWarnaTeks(
+        typeof row.warna_teks === 'string' ? row.warna_teks : ''
+      ),
       nomor_hp: hp || '',
     };
   });
@@ -791,18 +816,45 @@ function normalizeGuruWarna(raw?: string): string {
   return /^#[0-9a-fA-F]{6}$/.test(clean) ? clean.toLowerCase() : '';
 }
 
+function normalizeGuruWarnaTeks(raw?: string): string {
+  const clean = (raw || '').trim().toLowerCase();
+  if (clean === '#000000' || clean === '#0f172a' || clean === 'hitam' || clean === 'black') {
+    return '#000000';
+  }
+  if (clean === '#ffffff' || clean === '#fff' || clean === 'putih' || clean === 'white') {
+    return '#ffffff';
+  }
+  return '';
+}
+
 export async function createAdminGuru(
   user: AuthUser,
-  input: { kode: string; nama: string; nomor_hp: string; warna?: string }
+  input: { kode: string; nama: string; nomor_hp: string; warna?: string; warna_teks?: string }
 ): Promise<void> {
   const cleanKode = input.kode.trim().toUpperCase();
   const cleanNama = input.nama.trim();
   const cleanWarna = normalizeGuruWarna(input.warna);
+  const cleanWarnaTeks = normalizeGuruWarnaTeks(input.warna_teks);
   let { data, error } = await supabase
     .from('kbm_guru')
-    .insert({ kode: cleanKode, nama: cleanNama, aktif: true, warna: cleanWarna })
+    .insert({
+      kode: cleanKode,
+      nama: cleanNama,
+      aktif: true,
+      warna: cleanWarna,
+      warna_teks: cleanWarnaTeks,
+    })
     .select('id')
     .single();
+  if (error && (error.message || '').toLowerCase().includes('warna_teks')) {
+    const retry = await supabase
+      .from('kbm_guru')
+      .insert({ kode: cleanKode, nama: cleanNama, aktif: true, warna: cleanWarna })
+      .select('id')
+      .single();
+    data = retry.data;
+    error = retry.error;
+  }
   if (error && (error.message || '').toLowerCase().includes('warna')) {
     const retry = await supabase
       .from('kbm_guru')
@@ -824,28 +876,45 @@ export async function createAdminGuru(
     kode: cleanKode,
     nama: cleanNama,
     warna: cleanWarna,
+    warna_teks: cleanWarnaTeks,
   });
 }
 
 export async function updateAdminGuru(
   user: AuthUser,
   id: number,
-  patch: { aktif?: boolean; nomor_hp?: string; nama?: string; kode?: string; warna?: string }
+  patch: {
+    aktif?: boolean;
+    nomor_hp?: string;
+    nama?: string;
+    kode?: string;
+    warna?: string;
+    warna_teks?: string;
+  }
 ): Promise<void> {
   if (
     patch.aktif !== undefined ||
     patch.nama !== undefined ||
     patch.kode !== undefined ||
-    patch.warna !== undefined
+    patch.warna !== undefined ||
+    patch.warna_teks !== undefined
   ) {
     const updateObj: Record<string, unknown> = {};
     if (patch.aktif !== undefined) updateObj.aktif = patch.aktif;
     if (patch.nama !== undefined) updateObj.nama = patch.nama.trim();
     if (patch.kode !== undefined) updateObj.kode = patch.kode.trim().toUpperCase();
     if (patch.warna !== undefined) updateObj.warna = normalizeGuruWarna(patch.warna);
+    if (patch.warna_teks !== undefined)
+      updateObj.warna_teks = normalizeGuruWarnaTeks(patch.warna_teks);
     const { error } = await supabase.from('kbm_guru').update(updateObj).eq('id', id);
     if (error) {
-      if ((error.message || '').toLowerCase().includes('warna') && patch.warna !== undefined) {
+      const msg = (error.message || '').toLowerCase();
+      if (msg.includes('warna_teks') && patch.warna_teks !== undefined) {
+        throw new Error(
+          'Jalankan migrasi supabase/migrations/016_kbm_guru_warna_teks.sql terlebih dahulu untuk menyimpan warna teks guru.'
+        );
+      }
+      if (msg.includes('warna') && patch.warna !== undefined) {
         throw new Error(
           'Jalankan migrasi supabase/migrations/012_kbm_guru_warna.sql terlebih dahulu untuk menyimpan warna global guru.'
         );

@@ -51,6 +51,7 @@ export interface Guru {
   nama: string;
   aktif: boolean;
   warna?: string;
+  warna_teks?: string;
   nomor_hp?: string | null; // Populated only for Admin
 }
 
